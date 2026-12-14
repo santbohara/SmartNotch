@@ -1,0 +1,54 @@
+# The .deb and .rpm, built by build.sh from a staging folder.
+name: notch-island
+arch: amd64
+platform: linux
+version: ${VERSION}
+release: "1"
+maintainer: santbohara <santbohara@users.noreply.github.com>
+description: A dynamic-island style notch overlay.
+homepage: https://github.com/santbohara/SmartNotch
+license: MIT
+section: utils
+
+contents:
+  - src: notch-island
+    dst: /usr/bin/notch-island
+    file_info: { mode: 0755 }
+  - src: org.notchisland.NotchIsland.desktop
+    dst: /usr/share/applications/org.notchisland.NotchIsland.desktop
+  - src: org.notchisland.NotchIsland.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/org.notchisland.NotchIsland.svg
+  - src: LICENSE
+    dst: /usr/share/doc/notch-island/copyright
+    packager: deb
+  - src: LICENSE
+    dst: /usr/share/licenses/notch-island/LICENSE
+    packager: rpm
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+      - libgcc-s1
+      - libxkbcommon0
+      - fontconfig
+    recommends:
+      - pulseaudio-utils
+      - pipewire-bin
+      - xdg-desktop-portal
+      - xdg-utils
+      - fonts-noto-core
+      - wtype
+  rpm:
+    depends:
+      - glibc >= 2.35
+      # By library, not package name, which differs between Fedora and openSUSE.
+      - libxkbcommon.so.0()(64bit)
+      - fontconfig
+    recommends:
+      - pulseaudio-utils
+      - pipewire-utils
+      - xdg-desktop-portal
+      - xdg-utils
+      - google-noto-sans-fonts
+      - wtype
