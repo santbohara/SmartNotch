@@ -42,6 +42,8 @@ cargo build --release
 
 The result is `target\release\notch-island.exe`, one self-contained file. Fonts are read from `C:\Windows\Fonts`.
 
+GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)) builds both systems on every pull request. Pushing a `v*` tag attaches the Windows `.exe` and the Linux archive to that tag's release, creating a draft if there is none.
+
 `cargo test` runs the unit tests of the pure modules.
 
 **Bundled Google client:** set `NOTCH_GOOGLE_CLIENT_ID` and `NOTCH_GOOGLE_CLIENT_SECRET` before `cargo build`. Builds made with them offer one-click sign-in; builds without them need the manual steps below.
