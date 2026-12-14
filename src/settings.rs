@@ -7,6 +7,7 @@
 //! shows that category's rows (a list, or for Peeks a grid of switches).
 
 use crate::agenda::WeekStart;
+use crate::display::Choice;
 use crate::config::{
     gb, sev, AlarmRepeat, AlarmTone, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode, SoundPack,
 };
@@ -34,6 +35,8 @@ pub enum Id {
     Accent,
     AlbumArt,
     Equalizer,
+    Display,
+    IdleClock,
     AutoPeek,
     PowerAlerts,
     Privacy,
@@ -98,6 +101,8 @@ pub enum Ctl {
     Chips(&'static [&'static str]),
     /// Chips named after the account's calendars (see `Id::Calendars`).
     Calendars,
+    /// "Main", one chip per connected display, "All".
+    Displays,
     /// Plain buttons (no selected state).
     Buttons(&'static [&'static str]),
     /// A text field: clicking the row (or the field) starts editing in place.
@@ -111,12 +116,14 @@ pub struct Row {
     pub ctl: Ctl,
 }
 
-pub const ROWS: [Row; 53] = [
+pub const ROWS: [Row; 55] = [
     Row { id: Id::ExpandOn, label: "Expand on", ctl: Ctl::Seg(&["Hover", "Click"]) },
     Row { id: Id::Style, label: "Style", ctl: Ctl::Seg(&["Notch", "Island"]) },
     Row { id: Id::Accent, label: "Accent colour", ctl: Ctl::Swatch },
     Row { id: Id::AlbumArt, label: "Album art", ctl: Ctl::Toggle },
     Row { id: Id::Equalizer, label: "Equalizer bars", ctl: Ctl::Toggle },
+    Row { id: Id::Display, label: "Show on display", ctl: Ctl::Displays },
+    Row { id: Id::IdleClock, label: "Date & time on island", ctl: Ctl::Toggle },
     Row { id: Id::AutoPeek, label: "Peek on track / copy", ctl: Ctl::Toggle },
     Row { id: Id::PowerAlerts, label: "Battery & charger alerts", ctl: Ctl::Toggle },
     Row { id: Id::ClipImages, label: "Clipboard images", ctl: Ctl::Toggle },
@@ -175,6 +182,35 @@ pub fn row(id: Id) -> &'static Row {
 /// Number of calendar chips on the Data page (none until the calendar list has been read).
 pub fn chip_count(c: &Config) -> usize {
     c.google_calendar_list.len().min(CAL_CHIPS)
+}
+
+/// Display numbers offered as chips (more can be set in the config file or the tray menu).
+pub const DISPLAY_LABELS: [&str; 6] = ["1", "2", "3", "4", "5", "6"];
+
+/// Number of display chips between "Main" and "All".
+pub fn display_count(c: &Config) -> usize {
+    (c.displays as usize).min(DISPLAY_LABELS.len())
+}
+
+/// Text of chip `k` of the display row, with `n` chips in all.
+pub fn display_label(k: usize, n: usize) -> &'static str {
+    if k == 0 {
+        "Main"
+    } else if k + 1 == n {
+        "All"
+    } else {
+        DISPLAY_LABELS[(k - 1).min(DISPLAY_LABELS.len() - 1)]
+    }
+}
+
+/// The selected chip of the display row (`None`: a display that is not connected right now).
+pub fn display_selected(c: &Config) -> Option<usize> {
+    let n = display_count(c);
+    match c.display {
+        Choice::Main => Some(0),
+        Choice::Nth(k) => Some(k as usize).filter(|&k| k >= 1 && k <= n),
+        Choice::All => Some(n + 1),
+    }
 }
 
 /// Calendar chips on the Data page: four at most, so the row still leaves room for its label.
@@ -265,7 +301,16 @@ impl RowList {
 /// the game-bar chips only while "Full screen behaviour" is "Game bar".
 pub fn rows_of(cat: Cat, c: &Config) -> RowList {
     match cat {
-        Cat::Look => RowList::from(&[Id::Style, Id::UiScale, Id::TextScale, Id::Accent, Id::AlbumArt, Id::Equalizer]),
+        Cat::Look => RowList::from(&[
+            Id::Style,
+            Id::Display,
+            Id::IdleClock,
+            Id::UiScale,
+            Id::TextScale,
+            Id::Accent,
+            Id::AlbumArt,
+            Id::Equalizer,
+        ]),
         Cat::General => RowList::from(&[
             Id::ExpandOn,
             Id::HoverDelay,
@@ -376,6 +421,8 @@ pub struct Page {
     pub rows: RowList,
     /// Calendar chips shown on this page (Data only).
     pub chips: usize,
+    /// Chips of the display row: "Main", the connected displays, "All".
+    pub display_chips: usize,
     /// Rows across every category matching the home page's search field, in display order.
     /// Empty unless `cat` is `None` and a query was given to `Page::new_with_search`.
     pub search_hits: Vec<SearchHit>,
@@ -393,12 +440,22 @@ impl Page {
             cat,
             rows: cat.map_or(RowList::from(&[]), |k| rows_of(k, c)),
             chips: if cat == Some(Cat::Data) { chip_count(c) } else { 0 },
+            display_chips: display_count(c) + 2,
             search_hits: if cat.is_none() { search(query, c) } else { Vec::new() },
         }
     }
 
     pub fn is_grid(&self) -> bool {
         self.cat.is_some_and(Cat::is_grid)
+    }
+
+    /// The chip count `sub_rects_with` needs for a control of this kind.
+    pub fn chips_for(&self, ctl: Ctl) -> usize {
+        if ctl == Ctl::Displays {
+            self.display_chips
+        } else {
+            self.chips
+        }
     }
 
     /// How far a list page can scroll, in rows (home page and grid never scroll).
@@ -495,7 +552,7 @@ pub fn page_hit(page: &Page, content: Rect, scroll: f32, x: f32, y: f32) -> Opti
             let i = idx as usize;
             let id = *page.rows.as_slice().get(i)?;
             let row_y = content.y + (i as f32 - scroll) * ROW_H;
-            hit(row(id), page.chips, settings_ctl_right(content), row_y, x, y).map(|s| PageHit::Row(i, s))
+            hit(row(id), page.chips_for(row(id).ctl), settings_ctl_right(content), row_y, x, y).map(|s| PageHit::Row(i, s))
         }
     }
 }
@@ -533,6 +590,15 @@ pub fn sub_rects_with(ctl: Ctl, chips: usize, right: f32, y: f32) -> ([Rect; 8],
         Ctl::Toggle => {
             out[0] = Rect::new(right - 36.0, ty, 36.0, CTL_H);
             1
+        }
+        Ctl::Displays => {
+            let n = chips.clamp(2, 8);
+            let w = (240.0 / n as f32).min(44.0);
+            let x0 = right - w * n as f32;
+            for i in 0..n {
+                out[i] = Rect::new(x0 + i as f32 * w, ty, w, CTL_H);
+            }
+            n
         }
         Ctl::Seg(labels) => {
             let w = seg_w(labels);
@@ -607,6 +673,7 @@ fn toggle_cfg(id: Id, c: &Config) -> bool {
     match id {
         Id::AlbumArt => c.album_art,
         Id::Equalizer => c.equalizer,
+        Id::IdleClock => c.idle_clock,
         Id::AutoPeek => c.auto_peek,
         Id::PowerAlerts => c.power_alerts,
         Id::ClipImages => c.clip_images,
@@ -789,6 +856,7 @@ pub fn row_summary(id: Id, c: &Config) -> String {
             .map(|(_, name)| name.as_str())
             .collect::<Vec<_>>()
             .join(" "),
+        Ctl::Displays => c.display.render(),
     }
 }
 
@@ -848,6 +916,15 @@ pub fn apply(c: &mut Config, autostart: bool, id: Id, sub: usize) -> Action {
         Id::Accent => c.accent = if sub == 0 { None } else { ACCENTS.get(sub - 1).copied().or(c.accent) },
         Id::AlbumArt => c.album_art = !c.album_art,
         Id::Equalizer => c.equalizer = !c.equalizer,
+        Id::IdleClock => c.idle_clock = !c.idle_clock,
+        Id::Display => {
+            let n = display_count(c);
+            c.display = match sub {
+                0 => Choice::Main,
+                k if k <= n => Choice::Nth(k as u8),
+                _ => Choice::All,
+            }
+        }
         Id::AutoPeek => c.auto_peek = !c.auto_peek,
         Id::PowerAlerts => c.power_alerts = !c.power_alerts,
         Id::ClipImages => c.clip_images = !c.clip_images,
@@ -977,6 +1054,21 @@ mod tests {
     use super::*;
     use crate::layout::{geo, Style as LStyle};
 
+    #[test]
+    fn display_chips_map_to_choices_and_back() {
+        let mut c = Config { displays: 2, ..Config::default() };
+        assert_eq!(Page::new(Some(Cat::Look), &c).display_chips, 4);
+        for (sub, want) in [(0, Choice::Main), (1, Choice::Nth(1)), (2, Choice::Nth(2)), (3, Choice::All)] {
+            apply(&mut c, false, Id::Display, sub);
+            assert_eq!(c.display, want);
+            assert_eq!(display_selected(&c), Some(sub));
+        }
+        assert_eq!((display_label(0, 4), display_label(2, 4), display_label(3, 4)), ("Main", "2", "All"));
+        // a display that was unplugged selects nothing
+        c.display = Choice::Nth(3);
+        assert_eq!(display_selected(&c), None);
+    }
+
     fn all_on() -> Config {
         Config { sounds: true, fullscreen_mode: FullscreenMode::GameBar, ..Config::default() }
     }
@@ -1047,7 +1139,7 @@ mod tests {
         c.sounds = false;
         assert_eq!(rows_of(Cat::Sounds, &c).as_slice(), &[Id::SoundsOn]);
         // Focus (game bar on), General, Sounds and Data scroll; Look and the Peeks grid fit exactly.
-        assert_eq!(Page::new(Some(Cat::Look), &c).max_scroll(), 2.0);
+        assert_eq!(Page::new(Some(Cat::Look), &c).max_scroll(), 4.0); // +2 rows: display, date & time
         assert_eq!(Page::new(Some(Cat::Data), &c).max_scroll(), 6.0); // +2 rows: accept incoming files, open folder when received
         assert_eq!(Page::new(Some(Cat::General), &c).max_scroll(), 8.0); // +3 rows: agenda range, week start, clock
         assert_eq!(Page::new(Some(Cat::Peeks), &c).max_scroll(), 0.0);

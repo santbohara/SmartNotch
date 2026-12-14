@@ -141,8 +141,16 @@ pub struct TimerView {
     pub reminders: Vec<u64>,
 }
 
+/// The collapsed pill's date ("Mon 14 Dec") and time ("22:42" or "10:42 PM").
+pub struct Clock {
+    pub date: String,
+    pub time: String,
+}
+
 pub struct Scene<'a> {
     pub cfg: &'a Config,
+    /// Date and time for the collapsed pill; `None` when switched off.
+    pub clock: Option<&'a Clock>,
     pub geo: &'a Geo,
     /// Current (animated) pill rectangle.
     pub pill: Rect,
@@ -549,12 +557,42 @@ fn draw_compact(cv: &mut Canvas, sc: &Scene, a: f32) {
             draw_tray_icon(cv, x + 6.0, cy, 0.8, sc.accent, ca);
             cv.text(&n, x + 17.0, cy + 4.0, 11.0, Weight::Semibold, WHITE, 0.8 * ca);
         }
+        // Date and time in the room the rest leaves: the middle when idle, between the cover art
+        // and the equalizer while media is there. A timer without media already has the middle.
+        if let Some(clock) = sc.clock.filter(|_| show_media || !sc.timer.running) {
+            let (left, right) = if show_media {
+                (p.x + 37.0, eq_right - 23.0)
+            } else {
+                (p.x + if sc.shelf.is_empty() { 12.0 } else { 42.0 }, right - 12.0)
+            };
+            draw_clock(cv, clock, p.cx(), cy, left, right, ca);
+        }
     }
     if pa > 0.01 {
         if let Some(pk) = sc.peek {
             draw_peek(cv, sc, pk, pa, dots_w);
         }
     }
+}
+
+/// Date (dimmed) and time, centred on `cx` but kept inside `left..right`. When space is tight the
+/// weekday goes first, then the whole date.
+fn draw_clock(cv: &mut Canvas, clock: &Clock, cx: f32, cy: f32, left: f32, right: f32, a: f32) {
+    const SIZE: f32 = 12.0;
+    const GAP: f32 = 7.0;
+    let room = right - left;
+    let time_w = cv.text_width(&clock.time, SIZE, Weight::Semibold);
+    if time_w > room {
+        return;
+    }
+    let short = clock.date.split_once(' ').map_or(clock.date.as_str(), |(_, d)| d);
+    let date = [clock.date.as_str(), short].into_iter().find(|d| cv.text_width(d, SIZE, Weight::Regular) + GAP + time_w <= room);
+    let date_w = date.map_or(0.0, |d| cv.text_width(d, SIZE, Weight::Regular) + GAP);
+    let x = (cx - (date_w + time_w) * 0.5).min(right - date_w - time_w).max(left);
+    if let Some(d) = date {
+        cv.text(d, x, cy + 4.3, SIZE, Weight::Regular, WHITE, 0.62 * a);
+    }
+    cv.text(&clock.time, x + date_w, cy + 4.3, SIZE, Weight::Semibold, WHITE, 0.95 * a);
 }
 
 /// Draw a pre-sized image inside `area`, keeping its aspect ratio.
@@ -2613,7 +2651,7 @@ fn settings_list(cv: &mut Canvas, sc: &Scene, page: &settings::Page, ox: f32, a:
         }
         cv.text(row.label, c.x + ox + 8.0, y + 18.5, 12.5, Weight::Regular, WHITE, 0.88 * a);
 
-        let (rects, n) = settings::sub_rects_with(row.ctl, page.chips, right, y);
+        let (rects, n) = settings::sub_rects_with(row.ctl, page.chips_for(row.ctl), right, y);
         let hov_sub = |k: usize| matches!(sc.hover, Hit::Set(j, s) if j == i && s as usize == k);
         match row.ctl {
             Ctl::Toggle => {
@@ -2640,6 +2678,20 @@ fn settings_list(cv: &mut Canvas, sc: &Scene, page: &settings::Page, ox: f32, a:
                     }
                     let al = if is_sel { 1.0 } else if hov_sub(k) { 0.85 } else { 0.5 };
                     cv.text_centered(labels[k], r.cx(), r.y + 14.5, 11.5, Weight::Semibold, WHITE, al * a);
+                }
+            }
+            Ctl::Displays => {
+                let sel = settings::display_selected(sc.cfg);
+                let whole = Rect::new(rects[0].x, rects[0].y, rects[n - 1].right() - rects[0].x, rects[0].h);
+                cv.fill_rrect(whole, 10.0, white(0.08 * a));
+                for k in 0..n {
+                    let r = rects[k];
+                    let is_sel = sel == Some(k);
+                    if is_sel {
+                        cv.fill_rrect(r.inflate(-2.0), 8.0, white(0.20 * a));
+                    }
+                    let al = if is_sel { 1.0 } else if hov_sub(k) { 0.85 } else { 0.5 };
+                    cv.text_centered(settings::display_label(k, n), r.cx(), r.y + 14.5, 11.0, Weight::Semibold, WHITE, al * a);
                 }
             }
             Ctl::Calendars => {

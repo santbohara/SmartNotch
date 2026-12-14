@@ -10,6 +10,7 @@
 
 use crate::caret;
 use crate::clip::{self, ClipCmd, ClipFlags, ClipItem};
+use crate::display::{self, Blocked, Choice, Monitor};
 use crate::config::{self, gb, sev, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode};
 use crate::ffi::{
     PostQuitMessage, HANDLE, VK_BACK, VK_CAPITAL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
@@ -41,12 +42,13 @@ use crate::timer::{add_reminder, add_reminder_secs, next_reminder_wake, take_due
 use crate::usage::{Kind as UseKind, Usage};
 use crate::ui::{self, LauncherScene, PeekInfo, PeekKind, PowerIcon, Scene, TimerMode, TimerView};
 use crate::util::{clamp01, fmt_bytes, single_line};
-use crate::win::{self, Btn, Ev, Tray, Win};
+use crate::win::{self, Btn, Ev, Mirror, Tray, Win};
 use crate::{fps, ping};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tiny_skia::Pixmap;
 
 pub enum Next {
     Frame,
@@ -55,6 +57,8 @@ pub enum Next {
 }
 
 const DEFAULT_ACCENT: (u8, u8, u8) = (122, 168, 255);
+/// First tray-menu id of the "Show on ..." entries.
+const DISPLAY_MENU: usize = 100;
 const PEEK_MS: u64 = 3200;
 const TIMER_PEEK_MS: u64 = 6000;
 const VOLUME_PEEK_MS: u64 = 1500;
@@ -97,6 +101,17 @@ pub struct App {
     win: Win,
     cv: Canvas,
     tray: Tray,
+
+    /// The connected monitors, and the one the island is on.
+    monitors: Vec<Monitor>,
+    mon: usize,
+    /// `display = all`: a passive pill (and its frame) per monitor, in `monitors` order. The one
+    /// under the island stays hidden. Empty otherwise.
+    mirrors: Vec<(Mirror, Pixmap)>,
+    /// Where a full-screen app is, as of the last look.
+    blocked: Blocked,
+    /// Minute the date and time on the pill were last painted for.
+    clock_min: u64,
 
     // Springs: pill width / height, collapsed->peek blend, tab slide, clipboard scroll,
     // press "squash", and the three system gauges.
@@ -379,6 +394,11 @@ impl App {
             win,
             cv,
             tray,
+            monitors: win::monitors(),
+            mon: 0,
+            mirrors: Vec::new(),
+            blocked: Blocked::Nowhere,
+            clock_min: 0,
             sw: Spring::new(COLLAPSED.0, 380.0, 0.80),
             sh: Spring::new(COLLAPSED.1, 340.0, 0.66),
             peek_s: Spring::new(0.0, 300.0, 1.0),
@@ -541,6 +561,7 @@ impl App {
             marquee: false,
             fs_hidden: false,
         };
+        app.sync_displays();
         if !launcher_hotkey_ok {
             app.launcher_hotkey_taken(now);
         }
@@ -578,6 +599,7 @@ impl App {
     // ------------------------------------------------------------ main step
     pub fn update(&mut self) -> Next {
         let now = Instant::now();
+        self.follow_pointer();
         self.cursor = self.win.cursor_logical();
         self.process_events(now);
         self.update_tile_press(now);
@@ -608,7 +630,7 @@ impl App {
         let min_iv = Duration::from_secs_f32(1.0 / self.cfg.fps_cap.max(1) as f32);
         let mut wait_render = None;
         if self.dirty {
-            if !self.win.is_visible() {
+            if !self.on_screen() {
                 self.dirty = false; // hidden behind a full-screen app: nothing to paint
             } else {
                 let since = now.saturating_duration_since(self.last_render);
@@ -1049,7 +1071,7 @@ impl App {
         match self.cfg.dnd {
             Dnd::Off => false,
             Dnd::On => true,
-            Dnd::Games => self.game_bar || self.fs_hidden || win::fullscreen_app_active(),
+            Dnd::Games => self.game_bar || self.fs_hidden || win::fullscreen_blocked() != Blocked::Nowhere,
         }
     }
 
@@ -1692,6 +1714,9 @@ impl App {
         if want_sample && now.saturating_duration_since(self.last_sample) >= SAMPLE_EVERY {
             self.sample_now();
         }
+        if self.cfg.idle_clock && Self::local_minute() != self.clock_min {
+            self.dirty = true;
+        }
         self.update_timer(now);
         self.update_tasks(now);
         self.update_launcher_timers(now);
@@ -1852,46 +1877,117 @@ impl App {
         if !self.shelf.is_empty() && shelf::expiry_secs(self.cfg.shelf_expire).is_some() {
             self.shelf_prune();
         }
-        let fullscreen = self.cfg.hide_fullscreen && win::fullscreen_app_active();
-        if fullscreen && self.lau_open {
+        self.refresh_blocked();
+        self.win.raise();
+        for (m, _) in &self.mirrors {
+            m.raise();
+        }
+    }
+
+    // ------------------------------------------------------------- displays
+    /// Look for a full-screen app again and act on what changed.
+    fn refresh_blocked(&mut self) {
+        let blocked = if self.cfg.hide_fullscreen { win::fullscreen_blocked() } else { Blocked::Nowhere };
+        if blocked != self.blocked {
+            self.blocked = blocked;
+            self.dirty = true;
+        }
+        self.apply_fullscreen();
+    }
+
+    /// Hide the island, or turn it into the game bar, when a full-screen app is on *its* display.
+    fn apply_fullscreen(&mut self) {
+        let here = self.monitors.get(self.mon).is_some_and(|m| self.blocked.covers(m));
+        if here && self.lau_open {
             self.close_launcher(false);
         }
-        match self.cfg.fullscreen_mode {
-            FullscreenMode::GameBar => {
-                if fullscreen != self.game_bar {
-                    self.game_bar = fullscreen;
-                    self.update_game_workers();
-                    self.dirty = true;
-                }
-                if self.fs_hidden {
-                    self.fs_hidden = false;
-                    self.win.set_visible(true);
-                }
-                self.win.raise();
-            }
-            FullscreenMode::Hide => {
-                if self.game_bar {
-                    self.game_bar = false;
-                    self.update_game_workers();
-                    self.dirty = true;
-                }
-                if fullscreen != self.fs_hidden {
-                    self.fs_hidden = fullscreen;
-                    self.win.set_visible(!fullscreen);
-                    if !fullscreen {
-                        self.dirty = true;
-                    }
-                }
-                if !fullscreen {
-                    self.win.raise();
-                }
+        let game_bar = here && self.cfg.fullscreen_mode == FullscreenMode::GameBar;
+        let hidden = here && self.cfg.fullscreen_mode == FullscreenMode::Hide;
+        if game_bar != self.game_bar {
+            self.game_bar = game_bar;
+            self.update_game_workers();
+            self.dirty = true;
+        }
+        if hidden != self.fs_hidden {
+            self.fs_hidden = hidden;
+            self.win.set_visible(!hidden);
+            self.dirty = true;
+        }
+        // Only `render` shows a mirror, but hiding must not wait for a repaint that may never come.
+        let own = self.monitors.get(self.mon).map(|m| m.handle);
+        for (mirror, _) in &mut self.mirrors {
+            if own == Some(mirror.monitor.handle) || self.blocked.covers(&mirror.monitor) {
+                mirror.hide();
             }
         }
     }
 
+    /// Read the monitor list again, put the island where the `display` setting wants it and give
+    /// the other displays their mirrors (`all`) or none.
+    fn sync_displays(&mut self) {
+        self.monitors = win::monitors();
+        self.cfg.displays = self.monitors.len().min(u8::MAX as usize) as u8;
+        let i = display::target(self.cfg.display, &self.monitors, win_cursor());
+        self.move_island(i);
+        self.mirrors.clear();
+        if self.cfg.display == Choice::All && self.monitors.len() > 1 {
+            let ui_scale = self.win.ui_scale;
+            self.mirrors = self
+                .monitors
+                .iter()
+                .filter_map(|&m| {
+                    let mirror = Mirror::create(m, ui_scale)?;
+                    let pm = Pixmap::new(mirror.size_px.0 as u32, mirror.size_px.1 as u32)?;
+                    Some((mirror, pm))
+                })
+                .collect();
+        }
+        self.dirty = true;
+    }
+
+    fn move_island(&mut self, i: usize) {
+        self.mon = i;
+        if self.win.set_monitor(self.monitors[i]) {
+            self.cv.resize(self.win.size_px.0 as u32, self.win.size_px.1 as u32, self.win.scale);
+        } else {
+            self.cv.s = self.win.scale;
+        }
+        self.apply_fullscreen();
+        self.hover_since = None;
+        self.dirty = true;
+    }
+
+    /// `display = all`: the island moves to the display the pointer is on, while it is closed.
+    fn follow_pointer(&mut self) {
+        if self.mirrors.is_empty() || self.expanded || self.lau_open || self.lau_tall || self.setup.is_some() {
+            return;
+        }
+        let (x, y) = win_cursor();
+        if let Some(i) = display::index_at(&self.monitors, x, y) {
+            if i != self.mon {
+                self.move_island(i);
+            }
+        }
+    }
+
+    /// Does this display show a mirror right now?
+    fn mirror_wanted(&self, m: &Monitor) -> bool {
+        self.monitors.get(self.mon).is_some_and(|own| own.handle != m.handle) && !self.blocked.covers(m)
+    }
+
+    /// Is any window of the app visible?
+    fn on_screen(&self) -> bool {
+        self.win.is_visible() || self.mirrors.iter().any(|(m, _)| self.mirror_wanted(&m.monitor))
+    }
+
+    /// The minute on the local clock (what the pill shows changes with it).
+    fn local_minute() -> u64 {
+        (unix_now() as i64 + win::local_utc_offset()).max(0) as u64 / 60
+    }
+
     /// How often the (otherwise static) frame must be repainted right now.
     fn periodic_interval(&self) -> Option<Duration> {
-        if !self.win.is_visible() {
+        if !self.on_screen() {
             return None;
         }
         if self.lau_open {
@@ -1899,15 +1995,23 @@ impl App {
         }
         let m = &self.media.info;
         let playing = m.has_session && m.playing;
+        let bars = playing && self.cfg.equalizer && !(m.title.is_empty() && m.artist.is_empty());
+        // Mirrors keep showing the collapsed pill, equalizer included, while the island is open.
+        let mirrored = self.mirrors.iter().any(|(m, _)| self.mirror_wanted(&m.monitor));
         if self.expanded {
-            if self.flash.is_some() || self.saved_at.is_some() || (self.marquee && self.tab == Tab::Media) {
+            let own = if self.flash.is_some() || self.saved_at.is_some() || (self.marquee && self.tab == Tab::Media) {
                 Some(Duration::from_millis(33))
             } else if self.tab == Tab::Media && playing && m.dur_ms > 0 {
                 Some(Duration::from_millis(250)) // progress bar + elapsed time
             } else {
                 None
+            };
+            if mirrored && bars {
+                Some(own.map_or(Duration::from_millis(50), |d| d.min(Duration::from_millis(50))))
+            } else {
+                own
             }
-        } else if playing && self.cfg.equalizer && !(m.title.is_empty() && m.artist.is_empty()) {
+        } else if bars {
             Some(Duration::from_millis(50)) // equalizer bars
         } else {
             None
@@ -1992,6 +2096,10 @@ impl App {
             consider(job.next);
         }
         consider(self.last_housekeeping + HOUSEKEEPING_EVERY);
+        if self.cfg.idle_clock && self.on_screen() {
+            let into_minute = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| (d.as_millis() % 60_000) as u64);
+            consider(now + Duration::from_millis(60_000 - into_minute + 20));
+        }
         best.map(|t| t.saturating_duration_since(now))
     }
 
@@ -2030,7 +2138,11 @@ impl App {
                 }
                 Ev::LauncherData => self.on_launcher_data(),
                 Ev::DisplayChange => {
-                    if self.win.reposition() {
+                    // Also sent when the island itself lands on a display with another scale, so
+                    // only rebuild when the monitors really changed.
+                    if win::monitors() != self.monitors {
+                        self.sync_displays();
+                    } else if self.win.reposition() {
                         self.cv.resize(self.win.size_px.0 as u32, self.win.size_px.1 as u32, self.win.scale);
                     }
                     self.dirty = true;
@@ -3043,14 +3155,7 @@ impl App {
             self.geo = layout::geo(c.style);
         }
         self.cv.ts = c.text_scale as f32 / 100.0;
-        if c.ui_scale != old.ui_scale {
-            self.win.ui_scale = c.ui_scale as f32 / 100.0;
-            if self.win.reposition() {
-                self.cv.resize(self.win.size_px.0 as u32, self.win.size_px.1 as u32, self.win.scale);
-            } else {
-                self.cv.s = self.win.scale;
-            }
-        }
+        self.win.ui_scale = c.ui_scale as f32 / 100.0;
         if c.hotkey != old.hotkey {
             self.win.register_hotkey(c.hotkey);
         }
@@ -3075,6 +3180,14 @@ impl App {
             if c.notifications {
                 self.on_notify(Instant::now()); // access may already be known to be blocked
             }
+        }
+        // A reloaded file knows nothing about the monitors, and the mirrors are sized by `ui_scale`.
+        if self.cfg.displays == 0 || self.cfg.display != old.display || self.cfg.ui_scale != old.ui_scale {
+            self.sync_displays();
+        }
+        // "Hide in full screen" and its behaviour apply at once.
+        if self.cfg.hide_fullscreen != old.hide_fullscreen || self.cfg.fullscreen_mode != old.fullscreen_mode {
+            self.refresh_blocked();
         }
         self.update_game_workers();
         // Keep the Settings page inside its range if the history shrank, etc.
@@ -3116,7 +3229,20 @@ impl App {
             Some(h) => format!("Launcher  ({})", h.render()),
             None => "Launcher".to_string(),
         };
-        let items = [
+        // With more than one monitor: where to show the island.
+        let choices: Vec<(Choice, String)> = if self.monitors.len() > 1 {
+            let mut v = vec![(Choice::Main, "Show on main display".to_string())];
+            v.extend(self.monitors.iter().enumerate().map(|(i, m)| {
+                let main = if m.primary { ", main" } else { "" };
+                let label = format!("Show on display {}  ({}\u{d7}{}{main})", i + 1, m.right - m.left, m.bottom - m.top);
+                (Choice::Nth(i.min(u8::MAX as usize - 1) as u8 + 1), label)
+            }));
+            v.push((Choice::All, "Show on all displays".to_string()));
+            v
+        } else {
+            Vec::new()
+        };
+        let mut items = vec![
             (1usize, "Pin open  (Ctrl+Alt+N)", self.pinned),
             (8, launcher_label.as_str(), false),
             (6, "Open settings", false),
@@ -3129,6 +3255,11 @@ impl App {
             (0, "", false),
             (5, "Quit", false),
         ];
+        if !choices.is_empty() {
+            let at = items.len() - 1; // above "Quit"
+            let entries = choices.iter().enumerate().map(|(k, (c, label))| (DISPLAY_MENU + k, label.as_str(), self.cfg.display == *c));
+            items.splice(at..at, entries.chain(std::iter::once((0, "", false))));
+        }
         match win::popup_menu(self.win.hwnd, &items) {
             1 => self.toggle_pin(),
             2 => {
@@ -3153,6 +3284,14 @@ impl App {
                 self.set_tab(Tab::Settings);
                 if !self.pinned {
                     self.toggle_pin();
+                }
+            }
+            id if id >= DISPLAY_MENU => {
+                if let Some(&(choice, _)) = choices.get(id - DISPLAY_MENU) {
+                    let old = self.cfg.clone();
+                    self.cfg.display = choice;
+                    self.apply_config(&old);
+                    config::save(&self.cfg);
                 }
             }
             _ => {}
@@ -3873,9 +4012,15 @@ impl App {
             .flash
             .map(|(i, t0)| (i, clamp01(1.0 - now.saturating_duration_since(t0).as_secs_f32() / FLASH_SECS)));
         let accent = self.cfg.accent.or(self.media.accent).unwrap_or(DEFAULT_ACCENT);
+        let clock = self.cfg.idle_clock.then(|| {
+            self.clock_min = Self::local_minute();
+            let secs = self.clock_min as i64 * 60;
+            ui::Clock { date: agenda::date_title(secs.div_euclid(86_400)), time: agenda::clock(secs, 0, self.cfg.clock_24h) }
+        });
 
-        let scene = Scene {
+        let mut scene = Scene {
             cfg: &self.cfg,
+            clock: clock.as_ref(),
             geo: &self.geo,
             pill,
             t_open,
@@ -3947,11 +4092,43 @@ impl App {
             setup: self.setup.as_ref().map(|s| ui::SetupScene { state: s, hover: self.setup_hover }),
             launcher: (self.lau_tall && lau_mix > 0.001).then_some(LauncherScene { state: &self.launcher, mix: lau_mix }),
         };
-        self.marquee = ui::draw(&mut self.cv, &scene);
-        self.win.present(self.cv.pm.data());
+        if self.win.is_visible() {
+            self.marquee = ui::draw(&mut self.cv, &scene);
+            self.win.present(self.cv.pm.data());
+        }
+        if !self.mirrors.is_empty() {
+            // Mirrors only ever show the collapsed pill. While the island is small they follow
+            // its animation and peeks; while it is open they rest.
+            if self.expanded || self.lau_tall || self.sh.pos > PEEK.1 + 1.0 {
+                scene.pill = layout::pill_rect(self.cfg.style, COLLAPSED.0, COLLAPSED.1);
+                scene.peek_mix = 0.0;
+                scene.peek = None;
+            }
+            scene.t_open = 0.0;
+            scene.hover = Hit::None;
+            scene.launcher = None;
+            scene.game_bar = false;
+            let own = self.monitors.get(self.mon).map(|m| m.handle);
+            for (mirror, pm) in &mut self.mirrors {
+                if own == Some(mirror.monitor.handle) || self.blocked.covers(&mirror.monitor) {
+                    mirror.hide();
+                    continue;
+                }
+                let mut scale = mirror.scale;
+                self.cv.swap_target(pm, &mut scale);
+                ui::draw(&mut self.cv, &scene);
+                mirror.present(self.cv.pm.data());
+                self.cv.swap_target(pm, &mut scale);
+            }
+        }
         self.last_render = now;
         self.dirty = false;
     }
+}
+
+/// The pointer in screen pixels.
+fn win_cursor() -> (i32, i32) {
+    crate::ffi::cursor_pos()
 }
 
 fn unix_now() -> u64 {

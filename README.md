@@ -1,6 +1,6 @@
 # Notch Island
 
-A dynamic-island overlay for the top edge of Windows. A matte-black pill sits at the top centre of the screen. Hover over it, or click it, and it springs open into a small control surface with tabs.
+A dynamic-island overlay for the top edge of Windows. A matte-black pill sits at the top centre of the screen, showing the date and time. Hover over it, or click it, and it springs open into a small control surface with tabs.
 
 Native Win32 layered window with `tiny-skia` software rendering. No webview, no GPU framework, no polling loop.
 
@@ -33,7 +33,7 @@ Requirements: Windows 10 1809+ or Windows 11, Rust 1.75+ (stable), MSVC build to
 cargo build --release
 ```
 
-- `BUILD.bat` builds `x86_64-pc-windows-msvc`.
+- `BUILD.bat` builds `x86_64-pc-windows-msvc` and puts `notch-island.exe` next to itself (quit a running copy first). It also works from a `\\wsl.localhost` or network folder, building in `%LOCALAPPDATA%\notch-island-target`.
 - `config.toml` builds `x86_64-pc-windows-gnu` and needs a mingw-w64 `gcc` on `PATH`.
 
 The result is `target\release\notch-island.exe`, one self-contained file. Fonts are read from `C:\Windows\Fonts`.
@@ -66,6 +66,8 @@ Settings > **Data** > **Which calendars** lists every calendar of the account (o
 ## Using it
 
 - **Hover** or **click** the pill to expand. Move away to collapse.
+- **Date and time** show on the collapsed pill (Settings > **Look & feel** > **Date & time on island**; 12 or 24 hour follows **Clock**).
+- **More than one monitor:** Settings > **Look & feel** > **Show on display**, or the tray menu: **Main**, a display number, or **All**. With **All** every display shows the pill and the one your pointer is on opens. A full-screen app only hides the island on its own display.
 - **Pin** with the thumbtack, the tray icon (left-click) or **Ctrl+Alt+N**.
 - **Tray menu** (right-click): pin, settings, setup, start with Windows, reload or open config, open sounds folder, quit.
 - **Wheel** over the tab strip switches tabs.
@@ -130,7 +132,7 @@ Use the Settings tab. Changes are written to `%APPDATA%\NotchIsland\config.ini` 
 
 | Group | Main keys |
 |---|---|
-| Look | `style` (`notch`, `island`), `accent` (`auto` or `#RRGGBB`), `ui_scale`, `text_scale`, `album_art`, `equalizer` |
+| Look | `style` (`notch`, `island`), `display` (`main`, `1`, `2`, ..., `all`), `idle_clock`, `accent` (`auto` or `#RRGGBB`), `ui_scale`, `text_scale`, `album_art`, `equalizer` |
 | Behaviour | `expand_on`, `hover_delay_ms`, `collapse_delay_ms`, `start_tab` (`media`, `clipboard`, `system`, `timer`, `tasks`, `agenda`, `shelf`, `settings`), `hotkey`, `launcher_hotkey`, `fps_cap` |
 | Peeks | `auto_peek`, `power_alerts`, `notifications`, `volume_peek`, `brightness_peek`, `lock_peek`, `bt_peek`, `download_peek`, `wifi_peek`, `shelf_peek` |
 | Focus | `dnd`, `hide_fullscreen`, `fullscreen_mode` (`hide`, `gamebar`), `gamebar_items`, `ping_host` |
@@ -152,6 +154,7 @@ src/main.rs       message loop and vsync pacing
 src/app.rs        state machine: hover, click, pin, springs, workers
 src/ui.rs         all drawing
 src/layout.rs     geometry and hit testing (pure)
+src/display.rs    which monitor(s) the island is on (pure)
 src/settings.rs   settings as data (pure)
 src/launcher.rs   launcher parsing, scoring and commands (pure)
 src/agenda.rs     .ics reader, repetition, alerts (pure)
@@ -169,7 +172,7 @@ src/sound.rs      generated tones and WAV overrides
 
 ## Limitations
 
-- Primary monitor only.
+- With **All** displays, one island is open at a time: the others show the collapsed pill.
 - The launcher lists Start Menu shortcuts only, not Store apps.
 - File search needs Windows Search running and the folder indexed.
 - Not code-signed, so SmartScreen may warn on first run.

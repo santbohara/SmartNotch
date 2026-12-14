@@ -1,6 +1,7 @@
 //! Tiny `key = value` config file: `%APPDATA%\NotchIsland\config.ini`.
 //! Missing file or unknown keys are fine; every value is clamped to a sane range.
 
+use crate::display::Choice;
 use crate::agenda::WeekStart;
 use crate::launcher::{parse_shortcut, Hotkey, Shortcut, MAX_USER_SHORTCUTS};
 use crate::layout::{Style, Tab};
@@ -160,6 +161,12 @@ pub struct Config {
     pub history_size: usize,
     pub album_art: bool,
     pub equalizer: bool,
+    /// Date and time on the collapsed pill.
+    pub idle_clock: bool,
+    /// Which display(s) the island is shown on.
+    pub display: Choice,
+    /// Number of connected monitors. Filled in by the app for the Settings page; never saved.
+    pub displays: u8,
     pub auto_peek: bool,
     pub privacy_filter: bool,
     pub hotkey: bool,
@@ -282,6 +289,9 @@ impl Default for Config {
             history_size: 30,
             album_art: true,
             equalizer: true,
+            idle_clock: true,
+            display: Choice::Main,
+            displays: 0,
             auto_peek: true,
             privacy_filter: true,
             hotkey: true,
@@ -387,6 +397,8 @@ pub fn parse(text: &str) -> Config {
             "history_size" => c.history_size = v.parse::<usize>().unwrap_or(c.history_size).clamp(5, 200),
             "album_art" => c.album_art = truthy(v),
             "equalizer" => c.equalizer = truthy(v),
+            "idle_clock" => c.idle_clock = truthy(v),
+            "display" => c.display = Choice::parse(v),
             "auto_peek" => c.auto_peek = truthy(v),
             "privacy_filter" => c.privacy_filter = truthy(v),
             "hotkey" => c.hotkey = truthy(v),
@@ -651,6 +663,13 @@ album_art = {art}
 # Costs a few redraws per second only while music plays.
 equalizer = {eq}
 
+# Show the date and time on the collapsed pill (1/0). The 12 / 24 hour form follows clock_24h.
+idle_clock = {idleclock}
+
+# Which display shows the island: main (Windows' main display), a number (1, 2, ... in Windows'
+# display order) or all (a pill on every display; the one your pointer is on opens).
+display = {display}
+
 # Briefly widen the pill on track change and on new clipboard content (1/0).
 auto_peek = {peek}
 
@@ -857,6 +876,8 @@ accent = {accent}
         budget = c.image_budget_mb,
         art = b(c.album_art),
         eq = b(c.equalizer),
+        idleclock = b(c.idle_clock),
+        display = c.display.render(),
         peek = b(c.auto_peek),
         power = b(c.power_alerts),
         sounds = b(c.sounds),
@@ -994,6 +1015,9 @@ mod tests {
             history_size: 70,
             album_art: false,
             equalizer: false,
+            idle_clock: false,
+            display: Choice::Nth(2),
+            displays: 0,
             auto_peek: false,
             privacy_filter: false,
             hotkey: false,

@@ -1,4 +1,4 @@
-//! Notch Island: a dynamic-island style overlay for the top edge of the primary monitor.
+//! Notch Island: a dynamic-island style overlay for the top edge of a monitor (or all of them).
 //!
 //! Native Win32 layered window + tiny-skia software rendering: no webview, no GPU framework,
 //! no background polling. See README.md for the design notes.
@@ -19,6 +19,7 @@ mod emoji;
 mod demo; // demo
 mod detect;
 mod devices;
+mod display;
 mod ffi;
 mod fps;
 mod gfx;

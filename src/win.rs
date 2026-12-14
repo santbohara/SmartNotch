@@ -4,6 +4,7 @@
 use crate::ffi::*;
 use crate::agenda;
 use crate::convert;
+use crate::display::{self, Blocked, Monitor};
 use crate::google;
 use crate::setup;
 use crate::weather;
@@ -929,11 +930,29 @@ pub fn filetime_now() -> i64 {
     ft.as_u64() as i64
 }
 
-/// True when a full-screen app, game or presentation owns the screen.
-pub fn fullscreen_app_active() -> bool {
+/// Whether a full-screen app, game or presentation owns a screen, and which one: that of the
+/// foreground window when it covers its monitor, otherwise all of them.
+pub fn fullscreen_blocked() -> Blocked {
     let mut st = 0i32;
     let hr = unsafe { SHQueryUserNotificationState(&mut st) };
-    hr >= 0 && matches!(st, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+    if hr < 0 || !matches!(st, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE) {
+        return Blocked::Nowhere;
+    }
+    if st == QUNS_PRESENTATION_MODE {
+        return Blocked::Everywhere;
+    }
+    unsafe {
+        let fg = GetForegroundWindow();
+        let mut rc = RECT::default();
+        if fg != 0 && GetWindowRect(fg, &mut rc) != 0 {
+            if let Some(m) = describe_monitor(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST)) {
+                if m.covered_by(rc.left, rc.top, rc.right, rc.bottom) {
+                    return Blocked::On(m.handle);
+                }
+            }
+        }
+    }
+    Blocked::Everywhere
 }
 
 /// Toggle state of Caps / Num Lock as the foreground app sees it. `GetKeyState` only reflects
@@ -1579,6 +1598,174 @@ pub struct Win {
     visible: bool,
     /// Window height in logical pixels: `WIN_H`, taller while the launcher is open.
     logical_h: f32,
+    /// The display the window sits on.
+    monitor: Monitor,
+}
+
+// ------------------------------------------------------------------ monitors
+unsafe extern "system" fn collect_monitor(handle: HANDLE, _dc: HANDLE, _rc: *mut RECT, data: isize) -> i32 {
+    if let Some(m) = describe_monitor(handle) {
+        (*(data as *mut Vec<Monitor>)).push(m);
+    }
+    1
+}
+
+unsafe fn describe_monitor(handle: HANDLE) -> Option<Monitor> {
+    let mut mi = MONITORINFOEXW { base: MONITORINFO::default(), szDevice: [0; 32] };
+    mi.base.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if GetMonitorInfoW(handle, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO) == 0 {
+        return None;
+    }
+    let len = mi.szDevice.iter().position(|&c| c == 0).unwrap_or(mi.szDevice.len());
+    let name = String::from_utf16_lossy(&mi.szDevice[..len]);
+    let device = name.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0);
+    let (mut dpi, mut dpi_y) = (0u32, 0u32);
+    if GetDpiForMonitor(handle, 0, &mut dpi, &mut dpi_y) < 0 || dpi == 0 {
+        dpi = GetDpiForSystem().max(96);
+    }
+    let r = mi.base.rcMonitor;
+    Some(Monitor {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+        dpi,
+        primary: mi.base.dwFlags & MONITORINFOF_PRIMARY != 0,
+        device,
+        handle,
+    })
+}
+
+/// The connected monitors in the order the `display` setting counts them. Never empty.
+pub fn monitors() -> Vec<Monitor> {
+    let mut list: Vec<Monitor> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(0, null(), collect_monitor, &mut list as *mut Vec<Monitor> as isize);
+        if list.is_empty() {
+            let primary = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            list.push(describe_monitor(primary).unwrap_or(Monitor { right: 1920, bottom: 1080, dpi: 96, primary: true, ..Monitor::default() }));
+        }
+    }
+    display::sort(&mut list);
+    list
+}
+
+/// DPI scale, position and pixel size of an overlay window `logical_h` tall at the top centre of
+/// `m`: `(scale, (x, y), (w, h))`.
+fn placement(m: &Monitor, ui_scale: f32, logical_h: f32) -> (f32, (i32, i32), (i32, i32)) {
+    let scale = m.dpi.max(96) as f32 / 96.0 * ui_scale;
+    let (w, h) = ((WIN_W * scale).round() as i32, (logical_h * scale).round() as i32);
+    (scale, (m.left + (m.right - m.left - w) / 2, m.top), (w, h))
+}
+
+/// Push a finished frame (premultiplied RGBA, the surface's size) to a layered window.
+fn present_layered(hwnd: HANDLE, surf: &mut Surface, origin: (i32, i32), rgba: &[u8]) {
+    surf.upload(rgba);
+    let pt_dst = POINT { x: origin.0, y: origin.1 };
+    let size = SIZE { cx: surf.w, cy: surf.h };
+    let pt_src = POINT { x: 0, y: 0 };
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA };
+    unsafe {
+        UpdateLayeredWindow(hwnd, 0, &pt_dst, &size, surf.dc, &pt_src, 0, &blend, ULW_ALPHA);
+    }
+}
+
+// ------------------------------------------------------------------- mirrors
+/// Mirrors never take input or focus. (They need their own procedure: the island's one ends the
+/// program when its window is destroyed, and mirrors come and go with the displays.)
+unsafe extern "system" fn mirror_proc(hwnd: HANDLE, msg: u32, wp: usize, lp: isize) -> isize {
+    if msg == WM_MOUSEACTIVATE {
+        MA_NOACTIVATE
+    } else {
+        DefWindowProcW(hwnd, msg, wp, lp)
+    }
+}
+
+/// A passive, click-through copy of the collapsed pill on a display the island is not on.
+pub struct Mirror {
+    hwnd: HANDLE,
+    surf: Option<Surface>,
+    pub monitor: Monitor,
+    /// Physical pixels per logical pixel.
+    pub scale: f32,
+    origin: (i32, i32),
+    pub size_px: (i32, i32),
+    visible: bool,
+}
+
+impl Mirror {
+    /// Hidden until the first `present`.
+    pub fn create(monitor: Monitor, ui_scale: f32) -> Option<Mirror> {
+        let (scale, origin, size_px) = placement(&monitor, ui_scale, WIN_H);
+        unsafe {
+            let hinst = GetModuleHandleW(null());
+            let class = wide("NotchIslandMirror");
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: 0,
+                lpfnWndProc: Some(mirror_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinst,
+                hIcon: 0,
+                hCursor: LoadCursorW(0, IDC_ARROW as *const u16),
+                hbrBackground: 0,
+                lpszMenuName: null(),
+                lpszClassName: class.as_ptr(),
+                hIconSm: 0,
+            };
+            RegisterClassExW(&wc); // fails harmlessly once the class exists
+            let ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+            let hwnd = CreateWindowExW(
+                ex,
+                class.as_ptr(),
+                wide("Notch Island").as_ptr(),
+                WS_POPUP,
+                origin.0,
+                origin.1,
+                size_px.0,
+                size_px.1,
+                0,
+                0,
+                hinst,
+                null_mut(),
+            );
+            if hwnd == 0 {
+                return None;
+            }
+            Some(Mirror { hwnd, surf: Surface::new(size_px.0, size_px.1), monitor, scale, origin, size_px, visible: false })
+        }
+    }
+
+    /// Draw a frame (`size_px` big) and make sure the window is on screen.
+    pub fn present(&mut self, rgba: &[u8]) {
+        let Some(surf) = self.surf.as_mut() else { return };
+        present_layered(self.hwnd, surf, self.origin, rgba);
+        if !self.visible {
+            self.visible = true;
+            unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
+            self.raise();
+        }
+    }
+
+    pub fn hide(&mut self) {
+        if self.visible {
+            self.visible = false;
+            unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+        }
+    }
+
+    pub fn raise(&self) {
+        unsafe {
+            SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+}
+
+impl Drop for Mirror {
+    fn drop(&mut self) {
+        unsafe { DestroyWindow(self.hwnd) };
+    }
 }
 
 impl Win {
@@ -1632,40 +1819,34 @@ impl Win {
             // Panel brightness changes arrive as WM_POWERBROADCAST (no-op on desktop monitors).
             RegisterPowerSettingNotification(hwnd, &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, DEVICE_NOTIFY_WINDOW_HANDLE);
 
-            let mut w = Win { hwnd, surf: None, scale: 1.0, ui_scale: 1.0, origin: (0, 0), size_px: (0, 0), through: true, visible: true, logical_h: WIN_H };
+            let mut w = Win { hwnd, surf: None, scale: 1.0, ui_scale: 1.0, origin: (0, 0), size_px: (0, 0), through: true, visible: true, logical_h: WIN_H, monitor: Monitor::default() };
+            let list = monitors();
+            w.monitor = list[display::main_index(&list)];
             w.reposition();
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             Some(w)
         }
     }
 
-    /// Recompute DPI scale, size and the top-centre position on the primary monitor.
+    /// Recompute DPI scale, size and the top-centre position on the window's monitor.
     /// Returns true when the pixel size changed (the caller must resize its canvas).
     pub fn reposition(&mut self) -> bool {
-        unsafe {
-            let dpi = GetDpiForWindow(self.hwnd);
-            let dpi = if dpi == 0 { GetDpiForSystem().max(96) } else { dpi };
-            let scale = dpi as f32 / 96.0 * self.ui_scale;
-            let (w, h) = ((WIN_W * scale).round() as i32, (self.logical_h * scale).round() as i32);
-
-            let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let (x, y) = if GetMonitorInfoW(mon, &mut mi) != 0 {
-                (mi.rcMonitor.left + ((mi.rcMonitor.right - mi.rcMonitor.left) - w) / 2, mi.rcMonitor.top)
-            } else {
-                (0, 0)
-            };
-
-            let changed = self.size_px != (w, h) || self.surf.is_none();
-            self.scale = scale;
-            self.origin = (x, y);
-            self.size_px = (w, h);
-            if changed {
-                self.surf = Surface::new(w, h);
-            }
-            SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
-            changed
+        let (scale, origin, size_px) = placement(&self.monitor, self.ui_scale, self.logical_h);
+        let changed = self.size_px != size_px || self.surf.is_none();
+        self.scale = scale;
+        self.origin = origin;
+        self.size_px = size_px;
+        if changed {
+            self.surf = Surface::new(size_px.0, size_px.1);
         }
+        unsafe { SetWindowPos(self.hwnd, HWND_TOPMOST, origin.0, origin.1, size_px.0, size_px.1, SWP_NOACTIVATE) };
+        changed
+    }
+
+    /// Move to another monitor (or take in new facts about this one); same result as `reposition`.
+    pub fn set_monitor(&mut self, m: Monitor) -> bool {
+        self.monitor = m;
+        self.reposition()
     }
 
     /// Make the overlay window `h` logical pixels tall (the launcher needs more room than the
@@ -1719,14 +1900,7 @@ impl Win {
     /// Push a finished frame (premultiplied RGBA, `size_px` big) to the screen.
     pub fn present(&mut self, rgba: &[u8]) {
         let Some(surf) = self.surf.as_mut() else { return };
-        surf.upload(rgba);
-        let pt_dst = POINT { x: self.origin.0, y: self.origin.1 };
-        let size = SIZE { cx: surf.w, cy: surf.h };
-        let pt_src = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA };
-        unsafe {
-            UpdateLayeredWindow(self.hwnd, 0, &pt_dst, &size, surf.dc, &pt_src, 0, &blend, ULW_ALPHA);
-        }
+        present_layered(self.hwnd, surf, self.origin, rgba);
     }
 
     pub fn arm_timer(&self, ms: u32) {

@@ -350,6 +350,16 @@ impl Canvas {
         self.sel = ClipSel::None;
     }
 
+    /// Exchange the frame being drawn (and its DPI scale) for another one, so one canvas, with its
+    /// fonts and glyph cache, can also paint the mirror windows on other displays.
+    pub fn swap_target(&mut self, pm: &mut Pixmap, scale: &mut f32) {
+        std::mem::swap(&mut self.pm, pm);
+        std::mem::swap(&mut self.s, scale);
+        self.pill_mask = None;
+        self.tmp_mask = None;
+        self.sel = ClipSel::None;
+    }
+
     pub fn begin(&mut self) {
         self.pm.fill(Color::TRANSPARENT);
         self.sel = ClipSel::None;

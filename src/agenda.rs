@@ -563,7 +563,7 @@ const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// "14:05" (`h24`) or "2:05 PM".
-fn clock(t: i64, offset: i64, h24: bool) -> String {
+pub(crate) fn clock(t: i64, offset: i64, h24: bool) -> String {
     let s = (t + offset).rem_euclid(DAY);
     let (h, m) = (s / 3600, s % 3600 / 60);
     if h24 {

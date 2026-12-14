@@ -126,6 +126,15 @@ pub struct MONITORINFO {
     pub rcWork: RECT,
     pub dwFlags: u32,
 }
+/// `MONITORINFO` plus the device name (`\\.\DISPLAYn`); `cbSize` tells Windows which one it got.
+#[repr(C)]
+pub struct MONITORINFOEXW {
+    pub base: MONITORINFO,
+    pub szDevice: [u16; 32],
+}
+pub const MONITORINFOF_PRIMARY: u32 = 1;
+pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
+pub type MonitorEnumProc = unsafe extern "system" fn(HANDLE, HANDLE, *mut RECT, isize) -> i32;
 #[repr(C)]
 pub struct RAWINPUTDEVICE {
     pub usUsagePage: u16,
@@ -310,6 +319,9 @@ extern "system" {
     pub fn DestroyIcon(icon: HANDLE) -> i32;
     pub fn MonitorFromPoint(pt: POINT, flags: u32) -> HANDLE;
     pub fn GetMonitorInfoW(monitor: HANDLE, mi: *mut MONITORINFO) -> i32;
+    pub fn EnumDisplayMonitors(hdc: HANDLE, clip: *const RECT, f: MonitorEnumProc, data: isize) -> i32;
+    pub fn MonitorFromWindow(hwnd: HANDLE, flags: u32) -> HANDLE;
+    pub fn GetWindowRect(hwnd: HANDLE, rc: *mut RECT) -> i32;
     pub fn AddClipboardFormatListener(hwnd: HANDLE) -> i32;
     pub fn RemoveClipboardFormatListener(hwnd: HANDLE) -> i32;
     pub fn IsClipboardFormatAvailable(format: u32) -> i32;
@@ -323,6 +335,11 @@ extern "system" {
     pub fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
     pub fn GetForegroundWindow() -> HANDLE;
     pub fn GetWindowThreadProcessId(hwnd: HANDLE, pid: *mut u32) -> u32;
+}
+
+#[link(name = "shcore")]
+extern "system" {
+    pub fn GetDpiForMonitor(monitor: HANDLE, kind: i32, dpi_x: *mut u32, dpi_y: *mut u32) -> i32;
 }
 
 #[link(name = "gdi32")]
