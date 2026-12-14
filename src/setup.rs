@@ -2,7 +2,7 @@
 //! click changes. Pure state and layout; drawing is in `ui.rs`, the OS side (location, sign-in,
 //! clipboard) in `app.rs` and `win.rs`.
 
-use crate::config::Config;
+use crate::config::{Config, MIN_TEXT_SCALE};
 use crate::google;
 use crate::layout::Rect;
 use crate::settings::step;
@@ -178,7 +178,7 @@ impl Setup {
                 Some(Effect::Changed)
             }
             Act::TextSize(d) => {
-                c.text_scale = step(c.text_scale as i64, d as i64, 5, 80, 150) as u32;
+                c.text_scale = step(c.text_scale as i64, d as i64, 5, MIN_TEXT_SCALE as i64, 150) as u32;
                 Some(Effect::Changed)
             }
             Act::UseLocation => {
@@ -426,6 +426,10 @@ mod tests {
             s.act(Act::TextSize(1), &mut c);
         }
         assert_eq!((c.ui_scale, c.text_scale), (80, 150));
+        for _ in 0..30 {
+            s.act(Act::TextSize(-1), &mut c);
+        }
+        assert_eq!(c.text_scale, 60);
     }
 
     #[test]

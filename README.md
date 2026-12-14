@@ -115,6 +115,8 @@ bindsym Ctrl+Alt+space exec notch-island --launcher
 
 ## First run
 
+Text size starts at 140 %; change it under Settings > **Look & feel** > **Text size** (60 to 150 %).
+
 On first start the island opens a short setup: island and text size, weather location, Google Calendar and notice choices. Every step can be skipped. Run it again from the tray menu (**Run setup**).
 
 - **Location:** "Use my location" reads this PC's position. Windows must allow desktop apps to use location.

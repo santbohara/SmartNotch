@@ -9,7 +9,7 @@
 use crate::agenda::WeekStart;
 use crate::display::{Choice, Visibility};
 use crate::config::{
-    gb, sev, AlarmRepeat, AlarmTone, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode, SoundPack,
+    gb, sev, AlarmRepeat, AlarmTone, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode, SoundPack, MIN_TEXT_SCALE,
 };
 use crate::google;
 use crate::weather::Units;
@@ -1008,7 +1008,7 @@ pub fn apply(c: &mut Config, autostart: bool, id: Id, sub: usize) -> Action {
         }
         Id::TextScale => {
             let d = if sub == 0 { -1 } else { 1 };
-            c.text_scale = step(c.text_scale as i64, d, 5, 80, 150) as u32;
+            c.text_scale = step(c.text_scale as i64, d, 5, MIN_TEXT_SCALE as i64, 150) as u32;
         }
         Id::SoundsOn => c.sounds = !c.sounds,
         Id::SoundVolume => {
@@ -1329,6 +1329,7 @@ mod tests {
         assert_eq!(apply(&mut c, false, Id::UiScale, 0), Action::Nothing);
         c.ui_scale = 150;
         assert_eq!(apply(&mut c, false, Id::UiScale, 1), Action::Nothing);
+        c.text_scale = 100;
         assert_eq!(apply(&mut c, false, Id::TextScale, 1), Action::Changed);
         assert_eq!(c.text_scale, 105);
         c.text_scale = 137;

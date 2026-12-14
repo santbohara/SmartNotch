@@ -151,6 +151,11 @@ pub mod sev {
     }
 }
 
+/// Smallest `text_scale`, percent.
+pub const MIN_TEXT_SCALE: u32 = 60;
+/// Text size of a new configuration, percent: at 100 the island's text reads too small.
+pub const DEFAULT_TEXT_SCALE: u32 = 140;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub expand_on: ExpandOn,
@@ -301,7 +306,7 @@ impl Default for Config {
             hide_fullscreen: true,
             fps_cap: 60,
             ui_scale: 100,
-            text_scale: 100,
+            text_scale: DEFAULT_TEXT_SCALE,
             accent: None,
             clip_images: true,
             image_budget_mb: 64,
@@ -408,7 +413,7 @@ pub fn parse(text: &str) -> Config {
             "hotkey" => c.hotkey = truthy(v),
             "hide_fullscreen" => c.hide_fullscreen = truthy(v),
             "ui_scale" => c.ui_scale = v.trim_end_matches('%').parse::<u32>().unwrap_or(c.ui_scale).clamp(80, 200),
-            "text_scale" => c.text_scale = v.trim_end_matches('%').parse::<u32>().unwrap_or(c.text_scale).clamp(80, 200),
+            "text_scale" => c.text_scale = v.trim_end_matches('%').parse::<u32>().unwrap_or(c.text_scale).clamp(MIN_TEXT_SCALE, 200),
             "fps_cap" => c.fps_cap = v.parse::<u32>().unwrap_or(c.fps_cap).clamp(15, 240),
             "accent" => c.accent = if v.eq_ignore_ascii_case("auto") { None } else { parse_hex(v) },
             "clip_images" => c.clip_images = truthy(v),
@@ -895,7 +900,7 @@ nearby_open_folder = {nearbyopenfolder}
 # Size of the whole island in percent (80-200). The Settings page steps it by 5 between 80 and 150.
 ui_scale = {uiscale}
 
-# Text size across the island in percent (80-200), independent of ui_scale.
+# Text size across the island in percent (60-200), independent of ui_scale.
 text_scale = {textscale}
 
 # Animation frame cap (15-240). The loop is vsync-paced, so this only limits very high refresh rates.
