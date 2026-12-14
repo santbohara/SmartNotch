@@ -66,6 +66,7 @@ Settings > **Data** > **Which calendars** lists every calendar of the account (o
 ## Using it
 
 - **Hover** or **click** the pill to expand. Move away to collapse.
+- **Visibility** (Settings > **Look & feel**): **On top** (default), **Auto-hide** (hidden until you rest the pointer on the screen edge), **Maximized** (hidden while a window on that display is maximized) or **Behind** (other windows cover it). Peeks still slide in with Auto-hide and Maximized; with Behind they stay under your windows. The hotkey and the tray icon open the island in every mode.
 - **Date and time** show on the collapsed pill (Settings > **Look & feel** > **Date & time on island**; 12 or 24 hour follows **Clock**).
 - **More than one monitor:** Settings > **Look & feel** > **Show on display**, or the tray menu: **Main**, a display number, or **All**. With **All** every display shows the pill and the one your pointer is on opens. A full-screen app only hides the island on its own display.
 - **Pin** with the thumbtack, the tray icon (left-click) or **Ctrl+Alt+N**.
@@ -132,7 +133,7 @@ Use the Settings tab. Changes are written to `%APPDATA%\NotchIsland\config.ini` 
 
 | Group | Main keys |
 |---|---|
-| Look | `style` (`notch`, `island`), `display` (`main`, `1`, `2`, ..., `all`), `idle_clock`, `accent` (`auto` or `#RRGGBB`), `ui_scale`, `text_scale`, `album_art`, `equalizer` |
+| Look | `style` (`notch`, `island`), `display` (`main`, `1`, `2`, ..., `all`), `visibility` (`top`, `autohide`, `maximized`, `behind`), `idle_clock`, `accent` (`auto` or `#RRGGBB`), `ui_scale`, `text_scale`, `album_art`, `equalizer` |
 | Behaviour | `expand_on`, `hover_delay_ms`, `collapse_delay_ms`, `start_tab` (`media`, `clipboard`, `system`, `timer`, `tasks`, `agenda`, `shelf`, `settings`), `hotkey`, `launcher_hotkey`, `fps_cap` |
 | Peeks | `auto_peek`, `power_alerts`, `notifications`, `volume_peek`, `brightness_peek`, `lock_peek`, `bt_peek`, `download_peek`, `wifi_peek`, `shelf_peek` |
 | Focus | `dnd`, `hide_fullscreen`, `fullscreen_mode` (`hide`, `gamebar`), `gamebar_items`, `ping_host` |

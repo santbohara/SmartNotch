@@ -1,7 +1,7 @@
 //! Tiny `key = value` config file: `%APPDATA%\NotchIsland\config.ini`.
 //! Missing file or unknown keys are fine; every value is clamped to a sane range.
 
-use crate::display::Choice;
+use crate::display::{Choice, Visibility};
 use crate::agenda::WeekStart;
 use crate::launcher::{parse_shortcut, Hotkey, Shortcut, MAX_USER_SHORTCUTS};
 use crate::layout::{Style, Tab};
@@ -165,6 +165,8 @@ pub struct Config {
     pub idle_clock: bool,
     /// Which display(s) the island is shown on.
     pub display: Choice,
+    /// Whether the pill stays in front, hides, or goes under other windows.
+    pub visibility: Visibility,
     /// Number of connected monitors. Filled in by the app for the Settings page; never saved.
     pub displays: u8,
     pub auto_peek: bool,
@@ -291,6 +293,7 @@ impl Default for Config {
             equalizer: true,
             idle_clock: true,
             display: Choice::Main,
+            visibility: Visibility::OnTop,
             displays: 0,
             auto_peek: true,
             privacy_filter: true,
@@ -399,6 +402,7 @@ pub fn parse(text: &str) -> Config {
             "equalizer" => c.equalizer = truthy(v),
             "idle_clock" => c.idle_clock = truthy(v),
             "display" => c.display = Choice::parse(v),
+            "visibility" => c.visibility = Visibility::parse(v),
             "auto_peek" => c.auto_peek = truthy(v),
             "privacy_filter" => c.privacy_filter = truthy(v),
             "hotkey" => c.hotkey = truthy(v),
@@ -670,6 +674,11 @@ idle_clock = {idleclock}
 # display order) or all (a pill on every display; the one your pointer is on opens).
 display = {display}
 
+# When the pill gets out of the way: top (always in front), autohide (hidden until the pointer
+# rests on the screen edge), maximized (hidden while a window on that display is maximized) or
+# behind (other windows cover it). Peeks still slide in with autohide and maximized.
+visibility = {visibility}
+
 # Briefly widen the pill on track change and on new clipboard content (1/0).
 auto_peek = {peek}
 
@@ -878,6 +887,7 @@ accent = {accent}
         eq = b(c.equalizer),
         idleclock = b(c.idle_clock),
         display = c.display.render(),
+        visibility = c.visibility.render(),
         peek = b(c.auto_peek),
         power = b(c.power_alerts),
         sounds = b(c.sounds),
@@ -1017,6 +1027,7 @@ mod tests {
             equalizer: false,
             idle_clock: false,
             display: Choice::Nth(2),
+            visibility: Visibility::Behind,
             displays: 0,
             auto_peek: false,
             privacy_filter: false,

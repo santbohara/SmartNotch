@@ -7,7 +7,7 @@
 //! shows that category's rows (a list, or for Peeks a grid of switches).
 
 use crate::agenda::WeekStart;
-use crate::display::Choice;
+use crate::display::{Choice, Visibility};
 use crate::config::{
     gb, sev, AlarmRepeat, AlarmTone, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode, SoundPack,
 };
@@ -36,6 +36,7 @@ pub enum Id {
     AlbumArt,
     Equalizer,
     Display,
+    Visibility,
     IdleClock,
     AutoPeek,
     PowerAlerts,
@@ -116,13 +117,14 @@ pub struct Row {
     pub ctl: Ctl,
 }
 
-pub const ROWS: [Row; 55] = [
+pub const ROWS: [Row; 56] = [
     Row { id: Id::ExpandOn, label: "Expand on", ctl: Ctl::Seg(&["Hover", "Click"]) },
     Row { id: Id::Style, label: "Style", ctl: Ctl::Seg(&["Notch", "Island"]) },
     Row { id: Id::Accent, label: "Accent colour", ctl: Ctl::Swatch },
     Row { id: Id::AlbumArt, label: "Album art", ctl: Ctl::Toggle },
     Row { id: Id::Equalizer, label: "Equalizer bars", ctl: Ctl::Toggle },
     Row { id: Id::Display, label: "Show on display", ctl: Ctl::Displays },
+    Row { id: Id::Visibility, label: "Visibility", ctl: Ctl::Seg(&["On top", "Auto-hide", "Maximized", "Behind"]) },
     Row { id: Id::IdleClock, label: "Date & time on island", ctl: Ctl::Toggle },
     Row { id: Id::AutoPeek, label: "Peek on track / copy", ctl: Ctl::Toggle },
     Row { id: Id::PowerAlerts, label: "Battery & charger alerts", ctl: Ctl::Toggle },
@@ -304,6 +306,7 @@ pub fn rows_of(cat: Cat, c: &Config) -> RowList {
         Cat::Look => RowList::from(&[
             Id::Style,
             Id::Display,
+            Id::Visibility,
             Id::IdleClock,
             Id::UiScale,
             Id::TextScale,
@@ -563,6 +566,8 @@ const CHIP_W: f32 = 42.0;
 fn seg_w(labels: &[&str]) -> f32 {
     if labels.iter().all(|l| l.chars().count() <= 3) {
         38.0
+    } else if labels.iter().any(|l| l.chars().count() > 8) {
+        64.0
     } else {
         56.0
     }
@@ -712,6 +717,7 @@ pub fn seg_selected(id: Id, c: &Config) -> Option<usize> {
     match id {
         Id::ExpandOn => Some((c.expand_on == ExpandOn::Click) as usize),
         Id::Style => Some((c.style == Style::Island) as usize),
+        Id::Visibility => Visibility::ALL.iter().position(|&v| v == c.visibility),
         Id::Fps => FPS_STEPS.iter().position(|&f| f == c.fps_cap),
         Id::WeatherUnits => Some((c.weather_units == Units::Fahrenheit) as usize),
         Id::WeekStart => Some((c.week_start == WeekStart::Sunday) as usize),
@@ -917,6 +923,7 @@ pub fn apply(c: &mut Config, autostart: bool, id: Id, sub: usize) -> Action {
         Id::AlbumArt => c.album_art = !c.album_art,
         Id::Equalizer => c.equalizer = !c.equalizer,
         Id::IdleClock => c.idle_clock = !c.idle_clock,
+        Id::Visibility => c.visibility = Visibility::ALL.get(sub).copied().unwrap_or(c.visibility),
         Id::Display => {
             let n = display_count(c);
             c.display = match sub {
@@ -1139,7 +1146,7 @@ mod tests {
         c.sounds = false;
         assert_eq!(rows_of(Cat::Sounds, &c).as_slice(), &[Id::SoundsOn]);
         // Focus (game bar on), General, Sounds and Data scroll; Look and the Peeks grid fit exactly.
-        assert_eq!(Page::new(Some(Cat::Look), &c).max_scroll(), 4.0); // +2 rows: display, date & time
+        assert_eq!(Page::new(Some(Cat::Look), &c).max_scroll(), 5.0); // +3 rows: display, visibility, date & time
         assert_eq!(Page::new(Some(Cat::Data), &c).max_scroll(), 6.0); // +2 rows: accept incoming files, open folder when received
         assert_eq!(Page::new(Some(Cat::General), &c).max_scroll(), 8.0); // +3 rows: agenda range, week start, clock
         assert_eq!(Page::new(Some(Cat::Peeks), &c).max_scroll(), 0.0);

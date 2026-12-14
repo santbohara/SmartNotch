@@ -1,5 +1,7 @@
-//! Which display(s) the island lives on. No OS calls, so it is unit-tested; `win.rs` lists the
-//! monitors and owns the windows.
+//! Which display(s) the island lives on, and when it gets out of the way. No OS calls, so it is
+//! unit-tested; `win.rs` lists the monitors and owns the windows.
+
+use std::time::{Duration, Instant};
 
 /// One connected monitor. Coordinates are physical pixels on the virtual desktop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -115,6 +117,111 @@ impl Blocked {
     }
 }
 
+/// The `visibility` setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Visibility {
+    /// Always in front.
+    #[default]
+    OnTop,
+    /// Slid off the screen until the pointer pushes against the edge (or a peek arrives).
+    AutoHide,
+    /// Like `AutoHide`, but only on a display with a maximized window.
+    HideMaximized,
+    /// In place, but under other windows; in front only while it is open.
+    Behind,
+}
+
+impl Visibility {
+    pub const ALL: [Visibility; 4] = [Visibility::OnTop, Visibility::AutoHide, Visibility::HideMaximized, Visibility::Behind];
+
+    pub fn parse(v: &str) -> Visibility {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "autohide" | "auto-hide" | "auto" => Visibility::AutoHide,
+            "maximized" | "maximised" => Visibility::HideMaximized,
+            "behind" | "bottom" => Visibility::Behind,
+            _ => Visibility::OnTop,
+        }
+    }
+
+    pub fn render(self) -> &'static str {
+        match self {
+            Visibility::OnTop => "top",
+            Visibility::AutoHide => "autohide",
+            Visibility::HideMaximized => "maximized",
+            Visibility::Behind => "behind",
+        }
+    }
+
+    /// Does the app need to know what other programs' windows are doing?
+    pub fn watches_windows(self) -> bool {
+        matches!(self, Visibility::HideMaximized | Visibility::Behind)
+    }
+}
+
+/// What other programs' windows are doing, as monitor handles.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Desk {
+    /// Monitors with a maximized window.
+    pub maximized: Vec<isize>,
+    /// Monitors with a window where the pill is.
+    pub covered: Vec<isize>,
+}
+
+/// How long the pointer must push against the screen edge to pull a hidden pill out.
+pub const REVEAL_DWELL: Duration = Duration::from_millis(150);
+
+/// Whether the pointer has pulled a hidden pill out.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Reveal {
+    out: bool,
+    /// Since when the pointer has been doing what would change `out`.
+    since: Option<Instant>,
+}
+
+impl Reveal {
+    pub fn is_out(&self) -> bool {
+        self.out
+    }
+
+    /// `at_edge`: the pointer is on the screen edge over the pill. `over`: it is on the pill's
+    /// zone. `linger`: how long the pill stays after the pointer left.
+    pub fn update(&mut self, now: Instant, at_edge: bool, over: bool, linger: Duration) {
+        let changing = if self.out { !over } else { at_edge };
+        if !changing {
+            self.since = None;
+            return;
+        }
+        let since = *self.since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= self.wait(linger) {
+            self.out = !self.out;
+            self.since = None;
+        }
+    }
+
+    /// The island is open: the pill counts as out until the pointer leaves it again.
+    pub fn hold(&mut self) {
+        self.out = true;
+        self.since = None;
+    }
+
+    pub fn reset(&mut self) {
+        *self = Reveal::default();
+    }
+
+    /// When `update` has to run again even if nothing else happens.
+    pub fn deadline(&self, linger: Duration) -> Option<Instant> {
+        self.since.map(|t| t + self.wait(linger))
+    }
+
+    fn wait(&self, linger: Duration) -> Duration {
+        if self.out {
+            linger
+        } else {
+            REVEAL_DWELL
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +273,50 @@ mod tests {
         let v = three();
         assert_eq!(target(Choice::Nth(5), &v, (0, 0)), 0);
         assert_eq!(target(Choice::All, &v, (9000, 9000)), 0);
+    }
+
+    #[test]
+    fn visibility_round_trips_and_rejects_junk() {
+        for v in Visibility::ALL {
+            assert_eq!(Visibility::parse(v.render()), v);
+        }
+        assert_eq!(Visibility::parse(" Bottom "), Visibility::Behind);
+        assert_eq!(Visibility::parse("sometimes"), Visibility::OnTop);
+    }
+
+    #[test]
+    fn a_hidden_pill_needs_a_push_on_the_edge_and_lingers_after() {
+        let (t, linger) = (Instant::now(), Duration::from_millis(450));
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        let mut r = Reveal::default();
+        // passing over the pill's zone, below the edge, does nothing
+        r.update(at(0), false, true, linger);
+        assert!(!r.is_out() && r.deadline(linger).is_none());
+        // a brush against the edge is not enough
+        r.update(at(10), true, true, linger);
+        assert_eq!(r.deadline(linger), Some(at(10) + REVEAL_DWELL));
+        r.update(at(60), false, true, linger);
+        r.update(at(300), true, true, linger);
+        assert!(!r.is_out());
+        // resting there is
+        r.update(at(450), true, true, linger);
+        assert!(r.is_out());
+        // it stays while the pointer is on it, and for a moment after
+        r.update(at(2000), false, true, linger);
+        r.update(at(2100), false, false, linger);
+        r.update(at(2300), false, false, linger);
+        assert!(r.is_out());
+        r.update(at(2550), false, false, linger);
+        assert!(!r.is_out());
+    }
+
+    #[test]
+    fn an_opened_island_counts_as_pulled_out() {
+        let mut r = Reveal::default();
+        r.hold();
+        assert!(r.is_out());
+        r.reset();
+        assert!(!r.is_out());
     }
 
     #[test]

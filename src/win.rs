@@ -4,12 +4,12 @@
 use crate::ffi::*;
 use crate::agenda;
 use crate::convert;
-use crate::display::{self, Blocked, Monitor};
+use crate::display::{self, Blocked, Desk, Monitor};
 use crate::google;
 use crate::setup;
 use crate::weather;
 use crate::launcher::{self, Hotkey};
-use crate::layout::{WIN_H, WIN_W};
+use crate::layout::{Rect, WIN_H, WIN_W};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -39,6 +39,8 @@ pub const WM_APP_AGENDA: u32 = WM_APP + 11;
 pub const WM_APP_SETUP: u32 = WM_APP + 12;
 /// The Nearby device list or a transfer changed.
 pub const WM_APP_NEARBY: u32 = WM_APP + 13;
+/// Another program's window moved, appeared or went (only while `visibility` needs to know).
+pub const WM_APP_WINDOWS: u32 = WM_APP + 14;
 /// A demo command posted by `devconsole.exe` (see `demo`). demo
 #[cfg(devconsole)]
 pub const WM_APP_DEMO: u32 = WM_APP + 14;
@@ -89,6 +91,8 @@ pub enum Ev {
     /// A calendar or weather fetch finished.
     Agenda,
     /// The Nearby device list or a transfer changed.
+    /// Another program's window changed (see `Win::watch_windows`).
+    Windows,
     Nearby,
     /// The setup's location or sign-in job finished.
     Setup,
@@ -871,6 +875,11 @@ unsafe extern "system" fn wndproc(hwnd: HANDLE, msg: u32, wp: usize, lp: isize) 
             push(Ev::Setup);
             0
         }
+        WM_APP_WINDOWS => {
+            WINDOWS_PENDING.store(false, Ordering::Relaxed);
+            push(Ev::Windows);
+            0
+        }
         WM_APP_NEARBY => {
             push(Ev::Nearby);
             0
@@ -1600,6 +1609,10 @@ pub struct Win {
     logical_h: f32,
     /// The display the window sits on.
     monitor: Monitor,
+    /// In front of everything (else under all other windows).
+    on_top: bool,
+    /// Window-event hooks, installed while `watch_windows` is on.
+    hooks: Vec<HANDLE>,
 }
 
 // ------------------------------------------------------------------ monitors
@@ -1670,6 +1683,120 @@ fn present_layered(hwnd: HANDLE, surf: &mut Surface, origin: (i32, i32), rgba: &
     }
 }
 
+/// In front of everything, or under every other window.
+fn band(on_top: bool) -> HANDLE {
+    if on_top {
+        HWND_TOPMOST
+    } else {
+        HWND_BOTTOM
+    }
+}
+
+// ------------------------------------------------------------ other windows
+/// Set while a `WM_APP_WINDOWS` is on its way, so a burst of window events posts only one.
+static WINDOWS_PENDING: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "system" fn on_win_event(_hook: HANDLE, _event: u32, hwnd: HANDLE, object: i32, child: i32, _thread: u32, _time: u32) {
+    // Only top-level windows themselves (not the caret, the pointer or controls inside them).
+    if hwnd == 0 || object != 0 || child != 0 {
+        return;
+    }
+    let root = GetAncestor(hwnd, GA_ROOT);
+    if root != 0 && root != hwnd {
+        return;
+    }
+    if !WINDOWS_PENDING.swap(true, Ordering::Relaxed) {
+        PostMessageW(OWNER_HWND.load(Ordering::Relaxed), WM_APP_WINDOWS, 0, 0);
+    }
+}
+
+unsafe fn class_is_desktop(hwnd: HANDLE) -> bool {
+    let mut buf = [0u16; 32];
+    let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    matches!(String::from_utf16_lossy(&buf[..n.max(0) as usize]).as_str(), "Progman" | "WorkerW")
+}
+
+/// A window of another program that really is on screen: not the desktop, not a helper or
+/// click-through overlay, not minimised and not cloaked (another virtual desktop).
+unsafe fn in_the_way(hwnd: HANDLE) -> bool {
+    if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+        return false;
+    }
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    if ex & WS_EX_TRANSPARENT != 0 || (ex & WS_EX_APPWINDOW == 0 && ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0) {
+        return false;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == GetCurrentProcessId() {
+        return false;
+    }
+    let mut cloaked = 0u32;
+    if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, 4) == 0 && cloaked != 0 {
+        return false;
+    }
+    !class_is_desktop(hwnd)
+}
+
+struct DeskScan<'a> {
+    /// Each monitor's handle and the screen area its pill takes.
+    pills: &'a [(isize, RECT)],
+    desk: Desk,
+}
+
+unsafe extern "system" fn scan_window(hwnd: HANDLE, data: isize) -> i32 {
+    let scan = &mut *(data as *mut DeskScan);
+    let mut r = RECT::default();
+    if !in_the_way(hwnd) || GetWindowRect(hwnd, &mut r) == 0 || r.right <= r.left || r.bottom <= r.top {
+        return 1;
+    }
+    if IsZoomed(hwnd) != 0 {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if !scan.desk.maximized.contains(&monitor) {
+            scan.desk.maximized.push(monitor);
+        }
+    }
+    for &(monitor, p) in scan.pills {
+        if r.left < p.right && r.right > p.left && r.top < p.bottom && r.bottom > p.top && !scan.desk.covered.contains(&monitor) {
+            scan.desk.covered.push(monitor);
+        }
+    }
+    1
+}
+
+/// Which monitors have a maximized window, and on which a window is where the pill would be.
+/// `pills` is `(monitor handle, pill area in screen pixels)`.
+pub fn scan_desk(pills: &[(isize, RECT)]) -> Desk {
+    let mut scan = DeskScan { pills, desk: Desk::default() };
+    unsafe { EnumWindows(scan_window, &mut scan as *mut DeskScan as isize) };
+    // Window order changes; which monitors are listed must not look different for it.
+    scan.desk.maximized.sort_unstable();
+    scan.desk.covered.sort_unstable();
+    scan.desk
+}
+
+/// The screen area of a pill `pill` (logical window coordinates) on monitor `m`.
+pub fn pill_screen_rect(m: &Monitor, ui_scale: f32, pill: Rect) -> RECT {
+    let (scale, (x, y), _) = placement(m, ui_scale, WIN_H);
+    let px = |v: f32| (v * scale).round() as i32;
+    RECT { left: x + px(pill.x), top: y + px(pill.y), right: x + px(pill.right()), bottom: y + px(pill.bottom()) }
+}
+
+/// Is the pointer on the bare desktop (or on a window of this app lying there)?
+pub fn desktop_at_cursor() -> bool {
+    let (x, y) = cursor_pos();
+    unsafe {
+        let hit = WindowFromPoint(POINT { x, y });
+        if hit == 0 {
+            return true;
+        }
+        let root = GetAncestor(hit, GA_ROOT);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(root, &mut pid);
+        pid == GetCurrentProcessId() || class_is_desktop(root)
+    }
+}
+
 // ------------------------------------------------------------------- mirrors
 /// Mirrors never take input or focus. (They need their own procedure: the island's one ends the
 /// program when its window is destroyed, and mirrors come and go with the displays.)
@@ -1691,10 +1818,11 @@ pub struct Mirror {
     origin: (i32, i32),
     pub size_px: (i32, i32),
     visible: bool,
+    on_top: bool,
 }
 
 impl Mirror {
-    /// Hidden until the first `present`.
+    /// Hidden until `show`.
     pub fn create(monitor: Monitor, ui_scale: f32) -> Option<Mirror> {
         let (scale, origin, size_px) = placement(&monitor, ui_scale, WIN_H);
         unsafe {
@@ -1733,18 +1861,21 @@ impl Mirror {
             if hwnd == 0 {
                 return None;
             }
-            Some(Mirror { hwnd, surf: Surface::new(size_px.0, size_px.1), monitor, scale, origin, size_px, visible: false })
+            Some(Mirror { hwnd, surf: Surface::new(size_px.0, size_px.1), monitor, scale, origin, size_px, visible: false, on_top: true })
         }
     }
 
-    /// Draw a frame (`size_px` big) and make sure the window is on screen.
+    /// Take in a frame (`size_px` big), whether the window is shown or not.
     pub fn present(&mut self, rgba: &[u8]) {
         let Some(surf) = self.surf.as_mut() else { return };
         present_layered(self.hwnd, surf, self.origin, rgba);
+    }
+
+    pub fn show(&mut self) {
         if !self.visible {
             self.visible = true;
             unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
-            self.raise();
+            self.restack();
         }
     }
 
@@ -1755,9 +1886,16 @@ impl Mirror {
         }
     }
 
-    pub fn raise(&self) {
+    pub fn restack(&self) {
         unsafe {
-            SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            SetWindowPos(self.hwnd, band(self.on_top), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
+    pub fn set_on_top(&mut self, on: bool) {
+        if on != self.on_top {
+            self.on_top = on;
+            self.restack();
         }
     }
 }
@@ -1819,7 +1957,7 @@ impl Win {
             // Panel brightness changes arrive as WM_POWERBROADCAST (no-op on desktop monitors).
             RegisterPowerSettingNotification(hwnd, &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, DEVICE_NOTIFY_WINDOW_HANDLE);
 
-            let mut w = Win { hwnd, surf: None, scale: 1.0, ui_scale: 1.0, origin: (0, 0), size_px: (0, 0), through: true, visible: true, logical_h: WIN_H, monitor: Monitor::default() };
+            let mut w = Win { hwnd, surf: None, scale: 1.0, ui_scale: 1.0, origin: (0, 0), size_px: (0, 0), through: true, visible: true, logical_h: WIN_H, monitor: Monitor::default(), on_top: true, hooks: Vec::new() };
             let list = monitors();
             w.monitor = list[display::main_index(&list)];
             w.reposition();
@@ -1831,6 +1969,24 @@ impl Win {
     /// Recompute DPI scale, size and the top-centre position on the window's monitor.
     /// Returns true when the pixel size changed (the caller must resize its canvas).
     pub fn reposition(&mut self) -> bool {
+        let changed = self.measure();
+        self.apply_position();
+        changed
+    }
+
+    /// Move to another monitor; returns what `reposition` does. A visible window stays where it
+    /// is until the next `present`, which moves it and paints it in one step, so the old frame
+    /// never shows on the new monitor.
+    pub fn set_monitor(&mut self, m: Monitor) -> bool {
+        self.monitor = m;
+        let changed = self.measure();
+        if !self.visible {
+            self.apply_position();
+        }
+        changed
+    }
+
+    fn measure(&mut self) -> bool {
         let (scale, origin, size_px) = placement(&self.monitor, self.ui_scale, self.logical_h);
         let changed = self.size_px != size_px || self.surf.is_none();
         self.scale = scale;
@@ -1839,14 +1995,12 @@ impl Win {
         if changed {
             self.surf = Surface::new(size_px.0, size_px.1);
         }
-        unsafe { SetWindowPos(self.hwnd, HWND_TOPMOST, origin.0, origin.1, size_px.0, size_px.1, SWP_NOACTIVATE) };
         changed
     }
 
-    /// Move to another monitor (or take in new facts about this one); same result as `reposition`.
-    pub fn set_monitor(&mut self, m: Monitor) -> bool {
-        self.monitor = m;
-        self.reposition()
+    fn apply_position(&self) {
+        let (origin, size) = (self.origin, self.size_px);
+        unsafe { SetWindowPos(self.hwnd, band(self.on_top), origin.0, origin.1, size.0, size.1, SWP_NOACTIVATE) };
     }
 
     /// Make the overlay window `h` logical pixels tall (the launcher needs more room than the
@@ -1890,10 +2044,48 @@ impl Win {
         self.visible
     }
 
-    /// Re-assert topmost (full-screen apps and other topmost windows can bury us).
-    pub fn raise(&self) {
+    /// Re-assert the window's place in front or behind (full-screen apps, menus and other
+    /// topmost windows can move it).
+    pub fn restack(&self) {
         unsafe {
-            SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            SetWindowPos(self.hwnd, band(self.on_top), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
+    pub fn set_on_top(&mut self, on: bool) {
+        if on != self.on_top {
+            self.on_top = on;
+            self.restack();
+        }
+    }
+
+    pub fn is_on_top(&self) -> bool {
+        self.on_top
+    }
+
+    /// Hear about other programs' windows (`Ev::Windows`), or stop hearing about them.
+    pub fn watch_windows(&mut self, on: bool) {
+        if on != self.hooks.is_empty() {
+            return;
+        }
+        if !on {
+            for hook in self.hooks.drain(..) {
+                unsafe { UnhookWinEvent(hook) };
+            }
+            return;
+        }
+        for (first, last) in [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
+            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ] {
+            let hook = unsafe { SetWinEventHook(first, last, 0, on_win_event, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+            if hook != 0 {
+                self.hooks.push(hook);
+            }
         }
     }
 
@@ -2001,6 +2193,7 @@ impl Win {
     }
 
     pub fn destroy(&mut self) {
+        self.watch_windows(false);
         unsafe {
             RevokeDragDrop(self.hwnd);
             OleUninitialize();

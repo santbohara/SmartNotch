@@ -10,7 +10,7 @@
 
 use crate::caret;
 use crate::clip::{self, ClipCmd, ClipFlags, ClipItem};
-use crate::display::{self, Blocked, Choice, Monitor};
+use crate::display::{self, Blocked, Choice, Desk, Monitor, Reveal, Visibility};
 use crate::config::{self, gb, sev, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode};
 use crate::ffi::{
     PostQuitMessage, HANDLE, VK_BACK, VK_CAPITAL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
@@ -41,7 +41,7 @@ use crate::tasks::{self, AlertKind, Tasks};
 use crate::timer::{add_reminder, add_reminder_secs, next_reminder_wake, take_due, Stopwatch, Timer, REMIND_PRESETS};
 use crate::usage::{Kind as UseKind, Usage};
 use crate::ui::{self, LauncherScene, PeekInfo, PeekKind, PowerIcon, Scene, TimerMode, TimerView};
-use crate::util::{clamp01, fmt_bytes, single_line};
+use crate::util::{clamp01, fmt_bytes, lerp, single_line};
 use crate::win::{self, Btn, Ev, Mirror, Tray, Win};
 use crate::{fps, ping};
 use std::path::Path;
@@ -59,6 +59,10 @@ pub enum Next {
 const DEFAULT_ACCENT: (u8, u8, u8) = (122, 168, 255);
 /// First tray-menu id of the "Show on ..." entries.
 const DISPLAY_MENU: usize = 100;
+/// Wait this long after a window event before looking at the windows.
+const DESK_SETTLE: Duration = Duration::from_millis(80);
+/// A hidden pill comes out when the pointer is within this many logical pixels of the screen edge.
+const REVEAL_EDGE: f32 = 3.0;
 const PEEK_MS: u64 = 3200;
 const TIMER_PEEK_MS: u64 = 6000;
 const VOLUME_PEEK_MS: u64 = 1500;
@@ -112,6 +116,16 @@ pub struct App {
     blocked: Blocked,
     /// Minute the date and time on the pill were last painted for.
     clock_min: u64,
+
+    // ---- `visibility`: getting out of the way of other windows
+    /// 0 = the pill is in place, 1 = slid up off the screen.
+    hide_s: Spring,
+    /// Whether the pointer pulled a hidden pill out.
+    reveal: Reveal,
+    /// Maximized windows and covered pills per monitor, as of the last scan.
+    desk: Desk,
+    /// A window changed: scan again at this instant.
+    desk_due: Option<Instant>,
 
     // Springs: pill width / height, collapsed->peek blend, tab slide, clipboard scroll,
     // press "squash", and the three system gauges.
@@ -399,6 +413,10 @@ impl App {
             mirrors: Vec::new(),
             blocked: Blocked::Nowhere,
             clock_min: 0,
+            hide_s: Spring::new(0.0, 260.0, 1.0),
+            reveal: Reveal::default(),
+            desk: Desk::default(),
+            desk_due: None,
             sw: Spring::new(COLLAPSED.0, 380.0, 0.80),
             sh: Spring::new(COLLAPSED.1, 340.0, 0.66),
             peek_s: Spring::new(0.0, 300.0, 1.0),
@@ -562,6 +580,7 @@ impl App {
             fs_hidden: false,
         };
         app.sync_displays();
+        app.apply_visibility();
         if !launcher_hotkey_ok {
             app.launcher_hotkey_taken(now);
         }
@@ -605,6 +624,7 @@ impl App {
         self.update_tile_press(now);
         self.update_timers(now);
         self.update_hover(now);
+        self.restack();
         self.apply_targets();
         let moving = self.step_springs(now);
         if moving {
@@ -629,6 +649,8 @@ impl App {
         // Render at most `fps_cap` times per second.
         let min_iv = Duration::from_secs_f32(1.0 / self.cfg.fps_cap.max(1) as f32);
         let mut wait_render = None;
+        // Only `render` shows a mirror, but hiding must not wait for a repaint that may never come.
+        self.hide_unwanted_mirrors();
         if self.dirty {
             if !self.on_screen() {
                 self.dirty = false; // hidden behind a full-screen app: nothing to paint
@@ -643,8 +665,10 @@ impl App {
         }
 
         let still_moving = self.any_moving();
+        // One more pass once everything has settled: `follow_pointer` may be waiting for that.
+        let just_settled = self.was_moving && !still_moving && !self.mirrors.is_empty();
         self.was_moving = still_moving;
-        if still_moving {
+        if still_moving || just_settled {
             return Next::Frame;
         }
         if let Some(d) = wait_render {
@@ -670,6 +694,7 @@ impl App {
             && self.shelf_s.at_rest()
             && self.press_s.at_rest()
             && self.lau_s.at_rest()
+            && self.hide_s.at_rest()
             && self.gauge.iter().all(|g| g.at_rest()))
     }
 
@@ -690,6 +715,7 @@ impl App {
             &mut self.shelf_s,
             &mut self.press_s,
             &mut self.lau_s,
+            &mut self.hide_s,
         ] {
             if !s.at_rest() {
                 s.step(dt);
@@ -719,6 +745,7 @@ impl App {
         self.sw.set_target(w);
         self.sh.set_target(h);
         self.peek_s.set_target(if want_peek { 1.0 } else { 0.0 });
+        self.hide_s.set_target(if self.tucked() { 1.0 } else { 0.0 });
         self.lau_s.set_target(if self.lau_open { 1.0 } else { 0.0 });
         self.tab_s.set_target(self.tab.index() as f32);
         let list_len = if self.tab == Tab::Tasks { self.tasks.len() } else { self.filtered_clip().len() };
@@ -745,6 +772,7 @@ impl App {
         if self.lau_open {
             // The launcher owns the pointer: no island hover / collapse logic; a moving pointer
             // selects the row under it.
+            self.reveal.reset();
             self.hover_since = None;
             self.leave_since = None;
             self.hover = Hit::None;
@@ -753,15 +781,17 @@ impl App {
         }
         if !self.win.is_visible() || self.game_bar {
             // Click-through and mouse-blind by design while the game bar is up.
+            self.reveal.reset();
             self.hover_since = None;
             return;
         }
         let (cx, cy) = self.cursor;
+        self.update_reveal(now, cx, cy);
         if !self.expanded && self.peek_link().is_some() {
             // A clickable notification peek: hovering must not turn it into the expanded island.
             self.hover_since = None;
         } else if !self.expanded {
-            if self.hot_rect().contains(cx, cy) {
+            if self.hot_rect().contains(cx, cy) && self.reachable() {
                 let since = *self.hover_since.get_or_insert(now);
                 if self.cfg.expand_on == ExpandOn::Hover && now.saturating_duration_since(since) >= ms(self.cfg.hover_delay_ms) {
                     self.expand();
@@ -1717,6 +1747,9 @@ impl App {
         if self.cfg.idle_clock && Self::local_minute() != self.clock_min {
             self.dirty = true;
         }
+        if self.desk_due.is_some_and(|t| now >= t) {
+            self.scan_desk();
+        }
         self.update_timer(now);
         self.update_tasks(now);
         self.update_launcher_timers(now);
@@ -1878,9 +1911,108 @@ impl App {
             self.shelf_prune();
         }
         self.refresh_blocked();
-        self.win.raise();
+        if self.cfg.visibility.watches_windows() {
+            self.scan_desk(); // in case an event was missed
+        }
+        self.win.restack();
         for (m, _) in &self.mirrors {
-            m.raise();
+            m.restack();
+        }
+    }
+
+    // ----------------------------------------------------------- visibility
+    /// Start or stop watching other windows, according to the setting.
+    fn apply_visibility(&mut self) {
+        self.win.watch_windows(self.cfg.visibility.watches_windows());
+        self.reveal.reset();
+        self.scan_desk();
+        self.dirty = true;
+    }
+
+    fn scan_desk(&mut self) {
+        self.desk_due = None;
+        let desk = if self.cfg.visibility.watches_windows() {
+            let pill = layout::pill_rect(self.cfg.style, COLLAPSED.0, COLLAPSED.1);
+            let pills: Vec<_> = self.monitors.iter().map(|m| (m.handle, win::pill_screen_rect(m, self.win.ui_scale, pill))).collect();
+            win::scan_desk(&pills)
+        } else {
+            Desk::default()
+        };
+        if desk != self.desk {
+            self.desk = desk;
+            self.dirty = true;
+        }
+    }
+
+    /// Is the pill on this monitor kept off screen until something calls for it?
+    fn tucks_on(&self, m: &Monitor) -> bool {
+        match self.cfg.visibility {
+            Visibility::AutoHide => true,
+            Visibility::HideMaximized => self.desk.maximized.contains(&m.handle),
+            Visibility::OnTop | Visibility::Behind => false,
+        }
+    }
+
+    fn tucks_here(&self) -> bool {
+        self.monitors.get(self.mon).is_some_and(|m| self.tucks_on(m))
+    }
+
+    /// Is the island to be out of sight right now?
+    fn tucked(&self) -> bool {
+        self.tucks_here()
+            && !self.reveal.is_out()
+            && !self.expanded
+            && !self.lau_open
+            && !self.lau_tall
+            && !self.drag_over
+            && !self.game_bar
+            && self.peek.is_none()
+            && self.setup.is_none()
+    }
+
+    /// May hovering open the island: the pill is there, and no window lies over that spot.
+    fn reachable(&self) -> bool {
+        !self.tucked() && (self.win.is_on_top() || win::desktop_at_cursor())
+    }
+
+    fn update_reveal(&mut self, now: Instant, cx: f32, cy: f32) {
+        if !self.tucks_here() {
+            self.reveal.reset();
+        } else if self.expanded {
+            self.reveal.hold();
+        } else {
+            let over = self.hot_rect().contains(cx, cy);
+            self.reveal.update(now, over && cy < REVEAL_EDGE, over, ms(self.cfg.collapse_delay_ms));
+        }
+    }
+
+    /// `behind`: does a window lie over this monitor's pill?
+    fn under_windows(&self, m: &Monitor) -> bool {
+        self.cfg.visibility == Visibility::Behind && self.desk.covered.contains(&m.handle)
+    }
+
+    /// Put each window in front or behind.
+    fn restack(&mut self) {
+        // In front while open (and until it has shrunk again), whatever the setting.
+        let open = self.expanded
+            || self.lau_open
+            || self.lau_tall
+            || self.game_bar
+            || self.setup.is_some()
+            || self.sh.pos > PEEK.1 + 1.0;
+        let front = open || !self.monitors.get(self.mon).is_some_and(|m| self.under_windows(m));
+        self.win.set_on_top(front);
+        for i in 0..self.mirrors.len() {
+            let front = !self.under_windows(&self.mirrors[i].0.monitor);
+            self.mirrors[i].0.set_on_top(front);
+        }
+    }
+
+    fn hide_unwanted_mirrors(&mut self) {
+        for i in 0..self.mirrors.len() {
+            if !self.mirror_wanted(&self.mirrors[i].0.monitor) {
+                self.mirrors[i].0.hide();
+            }
         }
     }
 
@@ -1913,13 +2045,6 @@ impl App {
             self.win.set_visible(!hidden);
             self.dirty = true;
         }
-        // Only `render` shows a mirror, but hiding must not wait for a repaint that may never come.
-        let own = self.monitors.get(self.mon).map(|m| m.handle);
-        for (mirror, _) in &mut self.mirrors {
-            if own == Some(mirror.monitor.handle) || self.blocked.covers(&mirror.monitor) {
-                mirror.hide();
-            }
-        }
     }
 
     /// Read the monitor list again, put the island where the `display` setting wants it and give
@@ -1928,8 +2053,8 @@ impl App {
         self.monitors = win::monitors();
         self.cfg.displays = self.monitors.len().min(u8::MAX as usize) as u8;
         let i = display::target(self.cfg.display, &self.monitors, win_cursor());
-        self.move_island(i);
         self.mirrors.clear();
+        self.move_island(i);
         if self.cfg.display == Choice::All && self.monitors.len() > 1 {
             let ui_scale = self.win.ui_scale;
             self.mirrors = self
@@ -1942,10 +2067,19 @@ impl App {
                 })
                 .collect();
         }
+        self.scan_desk();
         self.dirty = true;
     }
 
     fn move_island(&mut self, i: usize) {
+        // Put a pill on the display being left before the island goes, so it never blinks.
+        if let Some(&left) = self.monitors.get(self.mon).filter(|_| i != self.mon) {
+            if self.mirror_allowed(&left) {
+                if let Some((mirror, _)) = self.mirrors.iter_mut().find(|(m, _)| m.monitor.handle == left.handle) {
+                    mirror.show();
+                }
+            }
+        }
         self.mon = i;
         if self.win.set_monitor(self.monitors[i]) {
             self.cv.resize(self.win.size_px.0 as u32, self.win.size_px.1 as u32, self.win.scale);
@@ -1954,12 +2088,21 @@ impl App {
         }
         self.apply_fullscreen();
         self.hover_since = None;
-        self.dirty = true;
+        // The pill on the new display is where that display wants it, without sliding there.
+        self.reveal.reset();
+        self.hide_s.snap(if self.tucked() { 1.0 } else { 0.0 });
+        self.restack();
+        // Painted at once: the frame is what moves the window (see `Win::set_monitor`).
+        self.render(Instant::now());
     }
 
-    /// `display = all`: the island moves to the display the pointer is on, while it is closed.
+    /// `display = all`: the island moves to the display the pointer is on, once it is closed.
     fn follow_pointer(&mut self) {
         if self.mirrors.is_empty() || self.expanded || self.lau_open || self.lau_tall || self.setup.is_some() {
+            return;
+        }
+        // Still shrinking: moving now would carry the closing panel to the other display.
+        if !(self.sw.at_rest() && self.sh.at_rest()) {
             return;
         }
         let (x, y) = win_cursor();
@@ -1972,7 +2115,12 @@ impl App {
 
     /// Does this display show a mirror right now?
     fn mirror_wanted(&self, m: &Monitor) -> bool {
-        self.monitors.get(self.mon).is_some_and(|own| own.handle != m.handle) && !self.blocked.covers(m)
+        self.monitors.get(self.mon).is_some_and(|own| own.handle != m.handle) && self.mirror_allowed(m)
+    }
+
+    /// Would a mirror show on this display if the island were elsewhere?
+    fn mirror_allowed(&self, m: &Monitor) -> bool {
+        !self.blocked.covers(m) && !(self.tucks_on(m) && self.peek.is_none())
     }
 
     /// Is any window of the app visible?
@@ -1987,7 +2135,11 @@ impl App {
 
     /// How often the (otherwise static) frame must be repainted right now.
     fn periodic_interval(&self) -> Option<Duration> {
-        if !self.on_screen() {
+        let hidden = !self.expanded
+            && self.hide_s.at_rest()
+            && self.hide_s.pos >= 1.0
+            && !self.mirrors.iter().any(|(m, _)| self.mirror_wanted(&m.monitor));
+        if !self.on_screen() || hidden {
             return None;
         }
         if self.lau_open {
@@ -2049,6 +2201,12 @@ impl App {
             consider(*until);
         }
         if let Some((_, t)) = self.lock_check {
+            consider(t);
+        }
+        if let Some(t) = self.reveal.deadline(ms(self.cfg.collapse_delay_ms)) {
+            consider(t);
+        }
+        if let Some(t) = self.desk_due {
             consider(t);
         }
         if let Some(t) = self.press_until {
@@ -2200,6 +2358,10 @@ impl App {
                     }
                 }
                 Ev::Nearby => self.on_nearby(),
+                Ev::Windows => {
+                    // Let the window finish what it is doing before looking.
+                    self.desk_due.get_or_insert(now + DESK_SETTLE);
+                }
                 // demo
                 #[cfg(devconsole)]
                 Ev::Demo(id, arg) => crate::demo::run(self, id, arg, now),
@@ -3189,6 +3351,10 @@ impl App {
         if self.cfg.hide_fullscreen != old.hide_fullscreen || self.cfg.fullscreen_mode != old.fullscreen_mode {
             self.refresh_blocked();
         }
+        let c = &self.cfg;
+        if c.visibility != old.visibility || c.ui_scale != old.ui_scale || c.style != old.style {
+            self.apply_visibility();
+        }
         self.update_game_workers();
         // Keep the Settings page inside its range if the history shrank, etc.
         self.scroll_target = self.scroll_target.min(self.clip.len().saturating_sub(VISIBLE_ROWS) as f32);
@@ -3260,7 +3426,9 @@ impl App {
             let entries = choices.iter().enumerate().map(|(k, (c, label))| (DISPLAY_MENU + k, label.as_str(), self.cfg.display == *c));
             items.splice(at..at, entries.chain(std::iter::once((0, "", false))));
         }
-        match win::popup_menu(self.win.hwnd, &items) {
+        let chosen = win::popup_menu(self.win.hwnd, &items);
+        self.win.restack(); // the menu brought the window forward
+        match chosen {
             1 => self.toggle_pin(),
             2 => {
                 win::set_autostart(!autostart);
@@ -4002,7 +4170,9 @@ impl App {
         let press = self.press_s.pos;
         let w = (self.sw.pos * (1.0 - 0.012 * press)).max(40.0);
         let h = (self.sh.pos * (1.0 - 0.020 * press)).max(20.0);
-        let pill = layout::pill_rect(self.cfg.style, w, h);
+        let mut pill = layout::pill_rect(self.cfg.style, w, h);
+        // Hidden: slid up past the screen edge.
+        pill.y -= clamp01(self.hide_s.pos) * (pill.bottom() + 2.0);
         let mut t_open = clamp01((self.sh.pos - COLLAPSED.1) / (EXPANDED.1 - COLLAPSED.1));
         let lau_mix = clamp01(self.lau_s.pos);
         if self.lau_tall {
@@ -4017,6 +4187,8 @@ impl App {
             let secs = self.clock_min as i64 * 60;
             ui::Clock { date: agenda::date_title(secs.div_euclid(86_400)), time: agenda::clock(secs, 0, self.cfg.clock_24h) }
         });
+
+        let wanted: Vec<bool> = self.mirrors.iter().map(|(m, _)| self.mirror_wanted(&m.monitor)).collect();
 
         let mut scene = Scene {
             cfg: &self.cfg,
@@ -4097,28 +4269,28 @@ impl App {
             self.win.present(self.cv.pm.data());
         }
         if !self.mirrors.is_empty() {
-            // Mirrors only ever show the collapsed pill. While the island is small they follow
-            // its animation and peeks; while it is open they rest.
-            if self.expanded || self.lau_tall || self.sh.pos > PEEK.1 + 1.0 {
-                scene.pill = layout::pill_rect(self.cfg.style, COLLAPSED.0, COLLAPSED.1);
-                scene.peek_mix = 0.0;
-                scene.peek = None;
-            }
+            // Mirrors are the collapsed pill, growing for a peek. They never copy the island's
+            // opening and closing, which would make them twitch.
+            let peeking = clamp01(self.peek_s.pos);
+            let (w, h) = (lerp(COLLAPSED.0, PEEK.0, peeking), lerp(COLLAPSED.1, PEEK.1, peeking));
+            scene.pill = layout::pill_rect(self.cfg.style, w, h);
+            scene.peek_mix = peeking;
             scene.t_open = 0.0;
             scene.hover = Hit::None;
             scene.launcher = None;
             scene.game_bar = false;
-            let own = self.monitors.get(self.mon).map(|m| m.handle);
-            for (mirror, pm) in &mut self.mirrors {
-                if own == Some(mirror.monitor.handle) || self.blocked.covers(&mirror.monitor) {
-                    mirror.hide();
-                    continue;
-                }
+            // The one under the island is painted too, hidden: ready the moment the island leaves.
+            for ((mirror, pm), show) in self.mirrors.iter_mut().zip(wanted) {
                 let mut scale = mirror.scale;
                 self.cv.swap_target(pm, &mut scale);
                 ui::draw(&mut self.cv, &scene);
                 mirror.present(self.cv.pm.data());
                 self.cv.swap_target(pm, &mut scale);
+                if show {
+                    mirror.show();
+                } else {
+                    mirror.hide();
+                }
             }
         }
         self.last_render = now;

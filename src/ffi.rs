@@ -179,6 +179,21 @@ pub const SWP_NOSIZE: u32 = 0x0001;
 pub const SWP_NOMOVE: u32 = 0x0002;
 pub const SWP_NOACTIVATE: u32 = 0x0010;
 pub const HWND_TOPMOST: HANDLE = -1;
+pub const HWND_BOTTOM: HANDLE = 1;
+pub const GA_ROOT: u32 = 2;
+pub const WINEVENT_OUTOFCONTEXT: u32 = 0;
+pub const WINEVENT_SKIPOWNPROCESS: u32 = 2;
+pub const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+pub const EVENT_SYSTEM_MOVESIZESTART: u32 = 0x000A;
+pub const EVENT_SYSTEM_MOVESIZEEND: u32 = 0x000B;
+pub const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
+pub const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
+pub const EVENT_OBJECT_DESTROY: u32 = 0x8001;
+pub const EVENT_OBJECT_HIDE: u32 = 0x8003;
+pub const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800B;
+pub const EVENT_OBJECT_CLOAKED: u32 = 0x8017;
+pub const EVENT_OBJECT_UNCLOAKED: u32 = 0x8018;
+pub type WinEventProc = unsafe extern "system" fn(HANDLE, u32, HANDLE, i32, i32, u32, u32);
 pub const HWND_MESSAGE: HANDLE = -3;
 
 pub const ULW_ALPHA: u32 = 2;
@@ -322,6 +337,12 @@ extern "system" {
     pub fn EnumDisplayMonitors(hdc: HANDLE, clip: *const RECT, f: MonitorEnumProc, data: isize) -> i32;
     pub fn MonitorFromWindow(hwnd: HANDLE, flags: u32) -> HANDLE;
     pub fn GetWindowRect(hwnd: HANDLE, rc: *mut RECT) -> i32;
+    pub fn IsZoomed(hwnd: HANDLE) -> i32;
+    pub fn WindowFromPoint(pt: POINT) -> HANDLE;
+    pub fn GetAncestor(hwnd: HANDLE, flags: u32) -> HANDLE;
+    pub fn GetClassNameW(hwnd: HANDLE, name: *mut u16, max: i32) -> i32;
+    pub fn SetWinEventHook(min: u32, max: u32, module: HANDLE, f: WinEventProc, pid: u32, thread: u32, flags: u32) -> HANDLE;
+    pub fn UnhookWinEvent(hook: HANDLE) -> i32;
     pub fn AddClipboardFormatListener(hwnd: HANDLE) -> i32;
     pub fn RemoveClipboardFormatListener(hwnd: HANDLE) -> i32;
     pub fn IsClipboardFormatAvailable(format: u32) -> i32;
@@ -741,6 +762,7 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     pub fn GetCurrentThreadId() -> u32;
+    pub fn GetCurrentProcessId() -> u32;
 }
 
 #[cfg(test)]
