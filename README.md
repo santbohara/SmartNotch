@@ -1,5 +1,7 @@
 # Notch Island
 
+> A modified version of [DynamicWinNotch](https://github.com/Sala-Lander/DynamicWinNotch) by [Sala-Lander](https://github.com/Sala-Lander), used under the MIT License. See [Credits and license](#credits-and-license) for what changed.
+
 A dynamic-island overlay for the top edge of Windows. A matte-black pill sits at the top centre of the screen, showing the date and time. Hover over it, or click it, and it springs open into a small control surface with tabs.
 
 Native Win32 layered window with `tiny-skia` software rendering. No webview, no GPU framework, no polling loop.
@@ -181,3 +183,16 @@ src/sound.rs      generated tones and WAV overrides
 - Brightness peeks work on laptop panels only.
 - Game-bar FPS needs administrator rights or membership of *Performance Log Users*.
 - Clicking a file row in the launcher copies its path, not the file.
+
+## Credits and license
+
+Notch Island was created by [Sala-Lander](https://github.com/Sala-Lander). The original project is [Sala-Lander/DynamicWinNotch](https://github.com/Sala-Lander/DynamicWinNotch), and its commit history is kept in this repository.
+
+Added here:
+
+- Date and time on the collapsed pill.
+- More than one monitor: pick a display, or show the pill on all of them.
+- A **Visibility** setting: on top, auto-hide, hide while a window is maximized, or behind other windows.
+- `BUILD.bat` also works from a WSL or network folder and puts the exe next to itself.
+
+Released under the [MIT License](LICENSE), Copyright (c) 2026 Sala-Lander. The website in `docs/` belongs to the original project, and its download links point to the original releases.

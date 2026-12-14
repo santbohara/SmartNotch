@@ -5,3 +5,6 @@ target/
 src/bin/devconsole.rs
 src/demo.rs
 BUILD-CONSOLE.bat
+
+# The exe BUILD.bat copies here
+/notch-island.exe
