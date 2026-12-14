@@ -522,11 +522,37 @@ fn raw_stop() {
     }
 }
 
-#[cfg(not(windows))]
-fn raw_play(_wav: &[u8]) {}
+/// The player process of the sound now playing.
+#[cfg(target_os = "linux")]
+static PLAYER: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
 
-#[cfg(not(windows))]
-fn raw_stop() {}
+/// Like `PlaySoundW`: one sound at a time, a new one replaces the old. The bytes go to a file in
+/// the runtime directory (memory-backed) and PipeWire / PulseAudio / ALSA's player reads it.
+#[cfg(target_os = "linux")]
+fn raw_play(wav: &[u8]) {
+    use std::process::{Command, Stdio};
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    raw_stop();
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    // A few slots, so a file is not rewritten while the previous player may still be opening it.
+    let slot = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 4;
+    let path = dir.join(format!("notch-island-{}-{slot}.wav", std::process::id()));
+    if std::fs::write(&path, wav).is_err() {
+        return;
+    }
+    let child = ["pw-play", "paplay", "aplay"].iter().find_map(|player| {
+        Command::new(player).arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
+    });
+    *PLAYER.lock().unwrap_or_else(|e| e.into_inner()) = child;
+}
+
+#[cfg(target_os = "linux")]
+fn raw_stop() {
+    if let Some(mut child) = PLAYER.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
 
 /// Did any setting that changes the sounds themselves (or when they play) change?
 pub fn config_differs(a: &Config, b: &Config) -> bool {

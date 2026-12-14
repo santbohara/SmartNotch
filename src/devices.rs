@@ -3,43 +3,67 @@
 //! notifications on Windows' CapabilityAccessManager consent store) and Bluetooth connects
 //! (WinRT `DeviceWatcher`). None of them polls.
 
+#[cfg(windows)]
 use crate::ffi::wide;
+#[cfg(windows)]
 use crate::ffi::{
     CreateEventW, PostMessageW, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW,
     FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, WaitForMultipleObjects,
     WaitForSingleObject, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_SIZE, HANDLE, INFINITE, HKEY_CURRENT_USER, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
     RRF_RT_REG_QWORD,
 };
-use crate::activity::{consent_active, part_name, Link, Part};
+use crate::activity::{part_name, Part};
+#[cfg(windows)]
+use crate::activity::{consent_active, Link};
+#[cfg(windows)]
 use crate::win::{WM_APP_BT, WM_APP_DOWNLOAD, WM_APP_PRIVACY, WM_APP_SETUP, WM_APP_VOLUME, WM_APP_WIFI};
+#[cfg(windows)]
 use crate::setup;
+#[cfg(windows)]
 use std::collections::HashMap;
+#[cfg(windows)]
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::ptr::{null, null_mut};
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
 use std::time::Duration;
+#[cfg(windows)]
 use windows::core::{implement, IInspectable, HSTRING};
+#[cfg(windows)]
 use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
+#[cfg(windows)]
 use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator};
+#[cfg(windows)]
 use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationKind, DeviceInformationUpdate, DeviceWatcher};
+#[cfg(windows)]
 use windows::Foundation::Collections::IIterable;
+#[cfg(windows)]
 use windows::Foundation::TypedEventHandler;
+#[cfg(windows)]
 use windows::Networking::Connectivity::{NetworkInformation, NetworkStatusChangedEventHandler};
+#[cfg(windows)]
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
+#[cfg(windows)]
 use windows::Win32::Media::Audio::{
     eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA,
 };
+#[cfg(windows)]
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
+#[cfg(windows)]
 fn co_init() {
     unsafe { crate::ffi::CoInitializeEx(null_mut(), 0) }; // multithreaded apartment
 }
 
 // ---------------------------------------------------------------- location
+#[cfg(windows)]
 /// Ask Windows for the PC's position once, on a short-lived thread, and report to the setup.
 pub fn spawn_location(hwnd: HANDLE, inbox: Arc<Mutex<setup::Inbox>>) {
     let _ = std::thread::Builder::new().name("location".into()).stack_size(512 * 1024).spawn(move || {
@@ -50,6 +74,7 @@ pub fn spawn_location(hwnd: HANDLE, inbox: Arc<Mutex<setup::Inbox>>) {
     });
 }
 
+#[cfg(windows)]
 fn read_location() -> Result<(f32, f32), setup::LocState> {
     let access = Geolocator::RequestAccessAsync().and_then(|op| op.get());
     if matches!(access, Ok(GeolocationAccessStatus::Denied)) {
@@ -70,9 +95,11 @@ fn read_location() -> Result<(f32, f32), setup::LocState> {
 }
 
 // ------------------------------------------------------------------ volume
+#[cfg(windows)]
 #[implement(IAudioEndpointVolumeCallback)]
 struct VolumeCallback(HANDLE);
 
+#[cfg(windows)]
 impl IAudioEndpointVolumeCallback_Impl for VolumeCallback_Impl {
     fn OnNotify(&self, data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
         if let Some(d) = unsafe { data.as_ref() } {
@@ -83,6 +110,7 @@ impl IAudioEndpointVolumeCallback_Impl for VolumeCallback_Impl {
     }
 }
 
+#[cfg(windows)]
 /// Posts `WM_APP_VOLUME` whenever the default output's master volume or mute changes. Follows
 /// the default device (headset plugged in, ...) with a cheap check every 10 s.
 pub fn spawn_volume(hwnd: HANDLE) {
@@ -120,6 +148,7 @@ pub fn spawn_volume(hwnd: HANDLE) {
 }
 
 // ------------------------------------------------------- microphone / camera
+#[cfg(windows)]
 const CONSENT: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\";
 
 /// Which app (display name) currently uses the microphone / camera, if any.
@@ -142,6 +171,7 @@ pub fn consent_app_name(key: &str) -> String {
     }
 }
 
+#[cfg(windows)]
 fn open_key(parent: HANDLE, sub: &str) -> HANDLE {
     let mut k: HANDLE = 0;
     let w = wide(sub);
@@ -152,6 +182,7 @@ fn open_key(parent: HANDLE, sub: &str) -> HANDLE {
     }
 }
 
+#[cfg(windows)]
 fn subkeys(key: HANDLE) -> Vec<String> {
     let mut out = Vec::new();
     let mut buf = [0u16; 512];
@@ -167,6 +198,7 @@ fn subkeys(key: HANDLE) -> Vec<String> {
     out
 }
 
+#[cfg(windows)]
 fn qword(key: HANDLE, sub: &str, value: &str) -> Option<u64> {
     let (s, v) = (wide(sub), wide(value));
     let mut data = 0u64;
@@ -185,6 +217,7 @@ fn qword(key: HANDLE, sub: &str, value: &str) -> Option<u64> {
     (r == 0).then_some(data)
 }
 
+#[cfg(windows)]
 fn active_app(root: HANDLE) -> Option<String> {
     let active =
         |k: HANDLE, sub: &str| consent_active(qword(k, sub, "LastUsedTimeStart"), qword(k, sub, "LastUsedTimeStop"));
@@ -206,6 +239,7 @@ fn active_app(root: HANDLE) -> Option<String> {
     None
 }
 
+#[cfg(windows)]
 /// Watches the consent store and posts `WM_APP_PRIVACY` when microphone / camera use changes.
 pub fn spawn_privacy(hwnd: HANDLE, poll_secs: u32) -> Arc<Mutex<InUse>> {
     let shared = Arc::new(Mutex::new(InUse::default()));
@@ -258,6 +292,7 @@ pub struct BtEvent {
     pub connected: bool,
 }
 
+#[cfg(windows)]
 fn watch_bt(w: &DeviceWatcher, hwnd: HANDLE, out: &Arc<Mutex<Vec<BtEvent>>>) -> windows::core::Result<()> {
     // Devices already connected at start are reported as "Added" first: only announce changes
     // after the initial enumeration completed.
@@ -304,6 +339,7 @@ fn watch_bt(w: &DeviceWatcher, hwnd: HANDLE, out: &Arc<Mutex<Vec<BtEvent>>>) -> 
     w.Start()
 }
 
+#[cfg(windows)]
 /// Posts `WM_APP_BT` and queues a `BtEvent` when a Bluetooth (classic or LE) device connects
 /// or disconnects.
 pub fn spawn_bluetooth(hwnd: HANDLE) -> Arc<Mutex<Vec<BtEvent>>> {
@@ -349,7 +385,7 @@ pub fn downloads_dir(configured: &str) -> Option<PathBuf> {
     if !configured.is_empty() {
         return Some(PathBuf::from(configured));
     }
-    std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Downloads"))
+    crate::config::user_dir("Downloads")
 }
 
 /// Partial downloads in `dir` with their current size. The size comes from opening each file:
@@ -367,6 +403,7 @@ pub fn scan_downloads(dir: &Path) -> Vec<Part> {
     out
 }
 
+#[cfg(windows)]
 /// Posts `WM_APP_DOWNLOAD` when files are created, renamed or resized in `dir`. The thread sleeps
 /// in the kernel between changes; a burst is collapsed to one message per second.
 pub fn spawn_downloads(hwnd: HANDLE, dir: PathBuf) {
@@ -389,6 +426,7 @@ pub fn spawn_downloads(hwnd: HANDLE, dir: PathBuf) {
 }
 
 // -------------------------------------------------------------------- Wi-Fi
+#[cfg(windows)]
 fn read_link() -> Link {
     let Ok(profile) = NetworkInformation::GetInternetConnectionProfile() else { return Link::Down };
     if !profile.IsWlanConnectionProfile().unwrap_or(false) {
@@ -406,6 +444,7 @@ fn read_link() -> Link {
     Link::Wifi { ssid, mbps: (bps / 1_000_000).min(u32::MAX as u64) as u32 }
 }
 
+#[cfg(windows)]
 /// Keeps the default connection's state current and posts `WM_APP_WIFI` when Windows reports a
 /// network status change. The event runs on the thread pool; this thread only keeps the
 /// registration alive.
@@ -436,6 +475,12 @@ pub fn spawn_wifi(hwnd: HANDLE) -> Arc<Mutex<Link>> {
     shared
 }
 
+#[cfg(target_os = "linux")]
+#[path = "linux/devices.rs"]
+mod os;
+#[cfg(target_os = "linux")]
+pub use os::{spawn_bluetooth, spawn_downloads, spawn_location, spawn_power, spawn_privacy, spawn_volume, spawn_wifi};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,6 +494,7 @@ mod tests {
 
     #[test]
     fn consent_in_use_rules() {
+        use crate::activity::consent_active;
         assert!(consent_active(Some(133_000_000_000_000_000), Some(0)));
     }
 }

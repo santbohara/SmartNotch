@@ -182,8 +182,34 @@ struct Glyph {
 
 /// Face 0 = regular, 1 = semibold, 2.. = lazily loaded fallbacks (symbols, emoji, CJK). Emoji are
 /// drawn from the outlines of the emoji font, so they are single-coloured.
+#[cfg(windows)]
 const FACE_FILES: [&str; 8] =
     ["segoeui.ttf", "seguisb.ttf", "seguisym.ttf", "msyh.ttc", "YuGothM.ttc", "malgun.ttf", "simsun.ttc", "seguiemj.ttf"];
+/// The same roles as fontconfig patterns (colour emoji fonts have no outlines, so the last two
+/// ask for monochrome ones).
+#[cfg(target_os = "linux")]
+const FACE_FILES: [&str; 8] = [
+    "Inter,Noto Sans,DejaVu Sans:style=Regular",
+    "Inter,Noto Sans,DejaVu Sans:style=SemiBold,Bold",
+    "Noto Sans Symbols2,Symbola,DejaVu Sans",
+    "Noto Sans CJK SC,Droid Sans Fallback:lang=zh-cn",
+    "Noto Sans CJK JP:lang=ja",
+    "Noto Sans CJK KR:lang=ko",
+    "Noto Sans Symbols,Symbola",
+    "Noto Emoji,Symbola:color=false",
+];
+
+/// The file and face index fontconfig picks for `pattern`.
+#[cfg(target_os = "linux")]
+fn font_file(pattern: &str) -> Option<(std::path::PathBuf, u32)> {
+    let out = std::process::Command::new("fc-match").args(["-f", "%{file}\n%{index}", pattern]).output().ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let mut lines = text.lines();
+    let file = lines.next().filter(|f| !f.is_empty())?;
+    // The upper half of the index names a variable-font instance, which the rasteriser ignores.
+    let index = lines.next().and_then(|i| i.parse::<u32>().ok()).unwrap_or(0) & 0xFFFF;
+    Some((file.into(), index))
+}
 const FALLBACK_ORDER: [usize; 7] = [0, 2, 7, 3, 4, 5, 6];
 
 pub struct Fonts {
@@ -203,14 +229,21 @@ impl Fonts {
         }
     }
 
-    /// Loads face `i` on first use. Fonts come from the Windows font folder, so they cost no binary size.
+    /// Loads face `i` on first use. Fonts come from the system, so they cost no binary size.
     fn load(&mut self, i: usize) -> bool {
         if !self.tried[i] {
             self.tried[i] = true;
-            let dir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
-            let path = std::path::PathBuf::from(dir).join("Fonts").join(FACE_FILES[i]);
-            if let Ok(bytes) = std::fs::read(path) {
-                self.faces[i] = FontVec::try_from_vec_and_index(bytes, 0).ok();
+            #[cfg(windows)]
+            let found = {
+                let dir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+                Some((std::path::PathBuf::from(dir).join("Fonts").join(FACE_FILES[i]), 0))
+            };
+            #[cfg(target_os = "linux")]
+            let found = font_file(FACE_FILES[i]);
+            if let Some((path, index)) = found {
+                if let Ok(bytes) = std::fs::read(path) {
+                    self.faces[i] = FontVec::try_from_vec_and_index(bytes, index).ok();
+                }
             }
         }
         self.faces[i].is_some()

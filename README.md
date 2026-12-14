@@ -2,9 +2,9 @@
 
 > A modified version of [DynamicWinNotch](https://github.com/Sala-Lander/DynamicWinNotch) by [Sala-Lander](https://github.com/Sala-Lander), used under the MIT License. See [Credits and license](#credits-and-license) for what changed.
 
-A dynamic-island overlay for the top edge of Windows. A matte-black pill sits at the top centre of the screen, showing the date and time. Hover over it, or click it, and it springs open into a small control surface with tabs.
+A dynamic-island overlay for the top edge of the screen, on Windows and Linux. A matte-black pill sits at the top centre of the screen, showing the date and time. Hover over it, or click it, and it springs open into a small control surface with tabs.
 
-Native Win32 layered window with `tiny-skia` software rendering. No webview, no GPU framework, no polling loop.
+Native overlay window (Win32 layered window; Wayland layer surface or X11 on Linux) with `tiny-skia` software rendering. No webview, no GPU framework. The sections below describe Windows; [Linux](#linux) lists what differs there.
 
 
 
@@ -29,6 +29,8 @@ https://github.com/user-attachments/assets/e703c9b2-f169-4288-8696-7e823f756f38
 
 ## Build
 
+### Windows
+
 Requirements: Windows 10 1809+ or Windows 11, Rust 1.75+ (stable), MSVC build tools.
 
 ```
@@ -36,13 +38,80 @@ cargo build --release
 ```
 
 - `BUILD.bat` builds `x86_64-pc-windows-msvc` and puts `notch-island.exe` next to itself (quit a running copy first). It also works from a `\\wsl.localhost` or network folder, building in `%LOCALAPPDATA%\notch-island-target`.
-- `config.toml` builds `x86_64-pc-windows-gnu` and needs a mingw-w64 `gcc` on `PATH`.
+- `cargo build --release --target x86_64-pc-windows-gnu` also works and needs a mingw-w64 `gcc` on `PATH`.
 
 The result is `target\release\notch-island.exe`, one self-contained file. Fonts are read from `C:\Windows\Fonts`.
 
 `cargo test` runs the unit tests of the pure modules.
 
 **Bundled Google client:** set `NOTCH_GOOGLE_CLIENT_ID` and `NOTCH_GOOGLE_CLIENT_SECRET` before `cargo build`. Builds made with them offer one-click sign-in; builds without them need the manual steps below.
+
+## Linux
+
+### Install
+
+Requirements: Rust 1.89+ and `gcc` to build.
+
+```
+./install.sh
+```
+
+This builds the app and installs it for your user: `~/.local/bin/notch-island`, a menu entry and an icon. `./install.sh --uninstall` removes it. Install it this way at least once even if you run your own builds: the desktop only grants global shortcuts to an application it has a menu entry for.
+
+At run time it uses what desktop distributions already have:
+
+| Needed for | Package / command |
+|---|---|
+| Keyboard input | `libxkbcommon` |
+| Fonts | `fontconfig` (`fc-match`); Noto fonts look best |
+| Volume and microphone | `pactl` (PipeWire or PulseAudio) |
+| Sounds | `pw-play`, `paplay` or `aplay` |
+| Shortcuts and paste on Wayland | `xdg-desktop-portal` with the KDE or GNOME backend |
+| Paste on Sway and similar | `wtype` |
+
+### Desktops
+
+| Desktop | Window system used | Notes |
+|---|---|---|
+| KDE Plasma (Wayland) | layer-shell | Everything. The first time you use a shortcut or paste, Plasma asks for permission. |
+| Sway, Hyprland, other wlroots | layer-shell | Bind the shortcuts yourself (below). |
+| Any X11 session | X11 | Everything except what the desktop does not offer. |
+| GNOME (Wayland) | XWayland | **Not tested.** The window list only shows XWayland programs, the tray icon needs the AppIndicator extension, and typing into the island depends on GNOME granting an XWayland keyboard grab. |
+
+`NOTCH_BACKEND=x11` or `wayland` forces one window system.
+
+### Command line
+
+`notch-island --toggle`, `--launcher`, `--settings` and `--quit` talk to the running copy. Where the desktop has no global-shortcut service, bind them in its own settings, for example in Sway:
+
+```
+bindsym Ctrl+Alt+n exec notch-island --toggle
+bindsym Ctrl+Alt+space exec notch-island --launcher
+```
+
+### Where things are
+
+- Settings: `~/.config/NotchIsland/config.ini` (wherever this file says `%APPDATA%\NotchIsland`).
+- Received files: `~/Downloads/Notch Island`.
+
+### How features map
+
+| Feature | Linux source |
+|---|---|
+| Media | MPRIS |
+| Notifications | the session bus (off by default, as on Windows) |
+| Bluetooth, Wi-Fi | BlueZ, NetworkManager |
+| Camera in use | programs holding `/dev/video*`; apps going through PipeWire show as "An application" |
+| Location | GeoClue |
+| Launcher apps and files | `.desktop` files; Baloo or `locate` plus a folder scan |
+| Window list | KWin, wlroots foreign-toplevel, or EWMH on X11 |
+
+### Linux limitations
+
+- No FPS or frame-time readouts in the game bar (shown as "n/a").
+- Lock-key peeks need keyboard lights in `/sys/class/leds`.
+- On Sway and Hyprland the window list has no window positions, so **Maximized** visibility only reacts to maximized windows.
+- Brightness peeks work on laptop panels only.
 
 ## First run
 
@@ -165,7 +234,9 @@ src/google.rs     Google OAuth and Calendar parsing (pure)
 src/shelf.rs      shelf items and persistence (pure)
 src/nearby.rs     LocalSend v2 send and receive
 src/config.rs     config.ini reader and writer (pure)
-src/win.rs        window, tray, drag and drop, counters
+src/win.rs        window, tray, drag and drop, counters (Windows)
+src/linux/        the Linux side: Wayland, X11, D-Bus services, tray
+src/fetch.rs      weather, calendar, rates and nearby fetches (both systems)
 src/devices.rs    volume, microphone, camera, Bluetooth, downloads, Wi-Fi
 src/media.rs      media session and cover art
 src/clip.rs       clipboard worker
@@ -174,6 +245,8 @@ src/sound.rs      generated tones and WAV overrides
 ```
 
 ## Limitations
+
+For Linux see [Linux limitations](#linux-limitations).
 
 - With **All** displays, one island is open at a time: the others show the collapsed pill.
 - The launcher lists Start Menu shortcuts only, not Store apps.
@@ -194,5 +267,6 @@ Added here:
 - More than one monitor: pick a display, or show the pill on all of them.
 - A **Visibility** setting: on top, auto-hide, hide while a window is maximized, or behind other windows.
 - `BUILD.bat` also works from a WSL or network folder and puts the exe next to itself.
+- Linux support.
 
 Released under the [MIT License](LICENSE), Copyright (c) 2026 Sala-Lander. The website in `docs/` belongs to the original project, and its download links point to the original releases.

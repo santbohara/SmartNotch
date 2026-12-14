@@ -6,6 +6,7 @@
 //! clipboard, and the text is what people want back. Images are compressed (deflate) and given
 //! a small thumbnail right here on the worker, so the UI thread never touches big buffers.
 
+#[cfg(windows)]
 use crate::ffi::{
     wide, CloseClipboard, DragQueryFileW, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
     EmptyClipboard, OpenClipboard, PostMessageW, RegisterClipboardFormatW, CF_HDROP, HANDLE,
@@ -13,18 +14,28 @@ use crate::ffi::{
 use crate::gfx::resample_box;
 use crate::history::ImageData;
 use crate::util::{fit_dims, fnv1a, premultiply_rgba};
+#[cfg(windows)]
 use crate::win::WM_APP_CLIP;
+#[cfg(windows)]
 use std::borrow::Cow;
+#[cfg(windows)]
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::AtomicBool;
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
+#[cfg(windows)]
+use std::sync::mpsc::{Receiver, Sender};
+#[cfg(windows)]
+use std::sync::mpsc::channel;
 use std::sync::Arc;
+#[cfg(windows)]
 use std::time::Duration;
 
 /// Thumbnail bounds in pixels (the list shows them at roughly half that size).
 pub const THUMB_MAX: (u32, u32) = (96, 60);
 /// Images bigger than this (uncompressed RGBA) are ignored instead of copied around.
 pub const MAX_RAW_BYTES: usize = 128 * 1024 * 1024;
+#[cfg(windows)]
 /// At most this many paths are kept from one file copy.
 const MAX_FILES: u32 = 64;
 
@@ -78,6 +89,7 @@ fn make_image(w: usize, h: usize, bytes: &[u8]) -> Option<ImageData> {
     })
 }
 
+#[cfg(windows)]
 /// Paths of the files on the clipboard (CF_HDROP), or an empty list.
 fn read_files() -> Vec<String> {
     let mut out = Vec::new();
@@ -112,6 +124,7 @@ fn read_files() -> Vec<String> {
     out
 }
 
+#[cfg(windows)]
 /// Returns the command sender and a receiver that yields newly copied items.
 pub fn spawn(hwnd: HANDLE, flags: Arc<ClipFlags>) -> (Sender<ClipCmd>, Receiver<ClipItem>) {
     let (cmd_tx, cmd_rx) = channel::<ClipCmd>();
@@ -191,6 +204,7 @@ pub fn spawn(hwnd: HANDLE, flags: Arc<ClipFlags>) -> (Sender<ClipCmd>, Receiver<
     (cmd_tx, item_rx)
 }
 
+#[cfg(windows)]
 fn read_item(cb: Option<&mut arboard::Clipboard>, want_images: bool) -> Option<ClipItem> {
     let files = read_files();
     if !files.is_empty() {
@@ -209,3 +223,9 @@ fn read_item(cb: Option<&mut arboard::Clipboard>, want_images: bool) -> Option<C
     }
     None
 }
+
+#[cfg(target_os = "linux")]
+#[path = "linux/clip.rs"]
+mod os;
+#[cfg(target_os = "linux")]
+pub use os::{sequence, spawn};

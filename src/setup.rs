@@ -244,8 +244,8 @@ impl Setup {
         match self.current() {
             Step::Size => vec![],
             Step::Location => vec![match (self.loc, c.weather_lat, c.weather_lon) {
-                (LocState::Asking, ..) => "Asking Windows for your location\u{2026}".to_string(),
-                (LocState::Denied, ..) => "Windows blocked it: Settings > Privacy > Location".to_string(),
+                (LocState::Asking, ..) => "Asking the system for your location\u{2026}".to_string(),
+                (LocState::Denied, ..) => if cfg!(windows) { "Windows blocked it: Settings > Privacy > Location" } else { "Location access was blocked" }.to_string(),
                 (LocState::Failed, ..) => "Couldn't get a position, try again".to_string(),
                 (_, Some(lat), Some(lon)) => format!("Location set: {lat:.2}, {lon:.2}"),
                 _ => "Optional: needed for the weather".to_string(),
@@ -452,7 +452,7 @@ mod tests {
         assert_eq!(s.act(Act::UseLocation, &mut c), None, "already asking");
         assert!(!s.buttons(&c, CONTENT)[0].enabled);
         assert!(!s.location_result(Err(LocState::Denied), &mut c));
-        assert!(s.status(&c)[0].contains("Privacy"));
+        assert!(s.status(&c)[0].contains("blocked"));
         assert!(s.location_result(Ok((50.85, 4.35)), &mut c));
         assert_eq!((c.weather_lat, c.weather_lon), (Some(50.85), Some(4.35)));
         assert_eq!(s.status(&c)[0], "Location set: 50.85, 4.35");

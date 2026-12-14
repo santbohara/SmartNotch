@@ -1,9 +1,12 @@
 //! Notch Island: a dynamic-island style overlay for the top edge of a monitor (or all of them).
 //!
-//! Native Win32 layered window + tiny-skia software rendering: no webview, no GPU framework,
-//! no background polling. See README.md for the design notes.
+//! A native overlay window (Win32 layered window; Wayland layer surface or X11 window on Linux)
+//! + tiny-skia software rendering: no webview, no GPU framework. See README.md for the design notes.
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+
+// Some shared helpers only have a caller on Windows.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 mod activity;
 mod agenda;
@@ -15,11 +18,13 @@ mod clip;
 mod config;
 mod convert;
 mod emoji;
+mod fetch;
 #[cfg(devconsole)]
 mod demo; // demo
 mod detect;
 mod devices;
 mod display;
+#[cfg_attr(target_os = "linux", path = "linux/ffi.rs")]
 mod ffi;
 mod fps;
 mod gfx;
@@ -44,12 +49,18 @@ mod usage;
 mod util;
 mod walk;
 mod weather;
+#[cfg_attr(target_os = "linux", path = "linux/win.rs")]
 mod win;
+#[cfg(target_os = "linux")]
+mod linux;
 
 use app::{App, Next};
+#[cfg(windows)]
 use ffi::{DispatchMessageW, DwmFlush, GetMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_QUIT};
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 /// Block until the next vsync (DWM composition tick). If DWM cannot pace us (remote session,
 /// composition off) the call returns immediately, so fall back to a short sleep.
 fn wait_vsync() {
@@ -60,6 +71,7 @@ fn wait_vsync() {
     }
 }
 
+#[cfg(windows)]
 fn main() {
     if win::already_running() {
         return;
@@ -103,6 +115,7 @@ fn main() {
     app.shutdown();
 }
 
+#[cfg(windows)]
 /// Sleep until the next message (input, worker wake-up or the armed timer) and dispatch it.
 /// Returns false on WM_QUIT / error.
 fn block_for_message(msg: &mut MSG) -> bool {
@@ -115,4 +128,36 @@ fn block_for_message(msg: &mut MSG) -> bool {
         DispatchMessageW(msg);
     }
     true
+}
+
+/// `notch-island [--toggle | --launcher | --settings | --quit]`: with a command, ask the running
+/// copy to do it (for compositor key bindings); without one, start the app.
+#[cfg(target_os = "linux")]
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(listener) = linux::single_instance(&args) else { return };
+    linux::init();
+    config::ensure_template();
+    let Some(mut app) = App::new(config::load()) else {
+        eprintln!("notch-island: no usable Wayland or X11 display");
+        return;
+    };
+    linux::serve_commands(listener);
+    for arg in &args {
+        linux::run_command(arg);
+    }
+    loop {
+        // 1. Drain every pending window-system event and posted message into the event queue.
+        win::pump();
+        if linux::quit_requested() {
+            break;
+        }
+        // 2. Advance the application and see what it wants next.
+        match app.update() {
+            Next::Frame => linux::wait_frame(),
+            Next::At(d) => linux::wait(Some(d)),
+            Next::Idle => linux::wait(None),
+        }
+    }
+    app.shutdown();
 }

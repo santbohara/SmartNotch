@@ -1,8 +1,11 @@
 //! CPU / RAM / battery sampling through three cheap Win32 calls. Sampled only while the
 //! System tab is on screen, so it costs nothing the rest of the time.
 
+#[cfg(windows)]
 use crate::ffi::*;
+#[cfg(windows)]
 use crate::power::Power;
+#[cfg(windows)]
 use std::ptr::{null, null_mut};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -25,6 +28,7 @@ pub struct Stats {
     pub net_ok: bool,
 }
 
+#[cfg(windows)]
 /// One wildcard PDH query (e.g. "\\GPU Engine(*)\\Utilization Percentage"), read as one value per
 /// matching instance. `None` once opening or adding the counter fails, so a system without these
 /// counters just reports nothing instead of crashing or spamming retries.
@@ -35,6 +39,7 @@ struct PdhSum {
     buf: Vec<u64>,
 }
 
+#[cfg(windows)]
 impl PdhSum {
     fn open(counter_path: &str) -> Option<Self> {
         unsafe {
@@ -83,6 +88,7 @@ impl PdhSum {
     }
 }
 
+#[cfg(windows)]
 /// Both "valid" and "new" (rate counters whose raw data changed) are successful readings.
 pub fn pdh_value_ok(status: u32) -> bool {
     status == crate::ffi::PDH_CSTATUS_VALID_DATA || status == crate::ffi::PDH_CSTATUS_NEW_DATA
@@ -108,12 +114,14 @@ pub fn busiest_adapter(items: &[(String, f64)]) -> f64 {
     items.iter().map(|i| i.1).fold(0.0, f64::max)
 }
 
+#[cfg(windows)]
 impl Drop for PdhSum {
     fn drop(&mut self) {
         unsafe { PdhCloseQuery(self.query) };
     }
 }
 
+#[cfg(windows)]
 pub struct Sampler {
     prev: Option<(u64, u64)>, // (idle, total) from the last sample
     gpu: Option<PdhSum>,
@@ -143,6 +151,7 @@ pub fn decode_power(ac_line: u8, flag: u8, percent: u8, life_time: u32) -> (Opti
     (Some(percent), charging, on_ac, secs)
 }
 
+#[cfg(windows)]
 /// One cheap read of the power state (used by the battery / charger alerts).
 pub fn power_now() -> Power {
     let mut ps = SYSTEM_POWER_STATUS::default();
@@ -154,6 +163,7 @@ pub fn power_now() -> Power {
     }
 }
 
+#[cfg(windows)]
 impl Sampler {
     pub fn new() -> Self {
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
@@ -238,9 +248,16 @@ impl Sampler {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[path = "linux/sys.rs"]
+mod os;
+#[cfg(target_os = "linux")]
+pub use os::{power_now, Sampler};
+
 #[cfg(test)]
 mod tests {
 
+    #[cfg(windows)]
     #[test]
     fn pdh_new_data_counts() {
         assert!(pdh_value_ok(0));

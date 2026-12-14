@@ -560,9 +560,46 @@ pub fn parse(text: &str) -> Config {
     c
 }
 
+#[cfg(windows)]
 pub fn path() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")?;
     Some(PathBuf::from(base).join("NotchIsland").join("config.ini"))
+}
+
+/// `$XDG_CONFIG_HOME/NotchIsland/config.ini`, normally `~/.config/NotchIsland/config.ini`.
+#[cfg(target_os = "linux")]
+pub fn path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("NotchIsland").join("config.ini"))
+}
+
+/// A user folder by its English name ("Downloads", "Documents", ...).
+#[cfg(windows)]
+pub fn user_dir(name: &str) -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(name))
+}
+
+/// A user folder, honouring the (possibly translated) names in `user-dirs.dirs`.
+#[cfg(target_os = "linux")]
+pub fn user_dir(name: &str) -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let key = match name {
+        "Downloads" => "XDG_DOWNLOAD_DIR".to_string(),
+        other => format!("XDG_{}_DIR", other.to_uppercase()),
+    };
+    let dirs = path().and_then(|p| std::fs::read_to_string(p.parent()?.parent()?.join("user-dirs.dirs")).ok());
+    let configured = dirs.as_deref().and_then(|text| {
+        let line = text.lines().find_map(|l| l.trim().strip_prefix(&key)?.strip_prefix('='))?;
+        let value = line.trim().trim_matches('"');
+        match value.strip_prefix("$HOME/") {
+            Some(rest) => Some(home.join(rest)),
+            None => Some(PathBuf::from(value)).filter(|p| p.is_absolute()),
+        }
+    });
+    Some(configured.unwrap_or_else(|| home.join(name)))
 }
 
 /// Folder for your own sound files: `%APPDATA%\NotchIsland\sounds`.
@@ -582,8 +619,7 @@ pub fn nearby_dir(setting: &str) -> Option<PathBuf> {
     if !s.is_empty() {
         return Some(PathBuf::from(s));
     }
-    let home = std::env::var_os("USERPROFILE")?;
-    Some(PathBuf::from(home).join("Downloads").join("Notch Island"))
+    Some(user_dir("Downloads")?.join("Notch Island"))
 }
 
 /// The shelf's item list (paths only), so the shelf survives a restart.
@@ -984,9 +1020,32 @@ pub fn ensure_template() -> Option<PathBuf> {
     let p = path()?;
     if !p.exists() {
         std::fs::create_dir_all(p.parent()?).ok()?;
-        std::fs::write(&p, render(&Config::default())).ok()?;
+        std::fs::write(&p, for_this_os(render(&Config::default()))).ok()?;
     }
     Some(p)
+}
+
+/// The comments of the file name Windows places; say where things are on this system instead.
+#[cfg(windows)]
+fn for_this_os(text: String) -> String {
+    text
+}
+
+#[cfg(target_os = "linux")]
+fn for_this_os(text: String) -> String {
+    let explain = |line: &str| {
+        line.replace("%APPDATA%\\NotchIsland\\", "~/.config/NotchIsland/")
+            .replace("%APPDATA%\\NotchIsland", "~/.config/NotchIsland")
+            .replace("C:\\Users\\you\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe", "/usr/bin/code")
+            .replace("C:\\Users\\you\\calendar.ics", "/home/you/calendar.ics")
+            .replace("Start Menu", "installed applications")
+            .replace("Windows Search index", "Baloo / locate index")
+            .replace("Windows", "the system")
+    };
+    // Comments only: values are the user's own.
+    text.split_inclusive('\n')
+        .map(|line| if line.trim_start().starts_with(['#', ';']) { explain(line) } else { line.to_string() })
+        .collect()
 }
 
 /// Persist the settings (called by the Settings tab after a change).
@@ -997,11 +1056,18 @@ pub fn save(c: &Config) -> bool {
     }
     // Write beside the file and rename, so a crash cannot leave a half-written config.
     let tmp = p.with_extension("ini.tmp");
-    std::fs::write(&tmp, render(c)).is_ok() && std::fs::rename(&tmp, &p).is_ok()
+    std::fs::write(&tmp, for_this_os(render(c))).is_ok() && std::fs::rename(&tmp, &p).is_ok()
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_comments_are_reworded() {
+        let text = "# Lives in %APPDATA%\\NotchIsland\\ on Windows\ncmd.w = Windows VM | virt-manager\n".to_string();
+        assert_eq!(super::for_this_os(text), "# Lives in ~/.config/NotchIsland/ on the system\ncmd.w = Windows VM | virt-manager\n");
+    }
+
     use super::*;
 
     #[test]

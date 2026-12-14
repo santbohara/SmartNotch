@@ -4,27 +4,39 @@
 //! and a frame readout is enabled. Starting an ETW session needs administrator rights or
 //! membership of the "Performance Log Users" group; otherwise the bar shows a hint instead.
 
+#[cfg(windows)]
 use crate::ffi::*;
+#[cfg(windows)]
 use std::collections::VecDeque;
+#[cfg(windows)]
 use std::ptr::null;
+#[cfg(windows)]
 use std::sync::Mutex;
 
+#[cfg(windows)]
 const SESSION: &str = "NotchIslandFPS";
+#[cfg(windows)]
 /// Microsoft-Windows-DXGI
 const DXGI: GUID =
     GUID { data1: 0xCA11_C036, data2: 0x0102, data3: 0x4A2D, data4: [0xA6, 0xAD, 0xF0, 0x3C, 0xFE, 0xD5, 0xD3, 0xC9] };
+#[cfg(windows)]
 /// Microsoft-Windows-D3D9
 const D3D9: GUID =
     GUID { data1: 0x783A_CA0A, data2: 0x790E, data3: 0x4D7F, data4: [0x84, 0x51, 0xAA, 0x85, 0x05, 0x11, 0xC6, 0xB9] };
+#[cfg(windows)]
 const DXGI_PRESENT_START: u16 = 42;
+#[cfg(windows)]
 const DXGI_PRESENT_MPO_START: u16 = 55;
+#[cfg(windows)]
 const D3D9_PRESENT_START: u16 = 1;
+#[cfg(windows)]
 const DXGI_PRESENT_TEST: u32 = 1;
 
 /// 100 ns ticks (FILETIME units).
 const SEC: i64 = 10_000_000;
 /// History kept for the 1% / 0.1% lows.
 const WINDOW: i64 = 10 * SEC;
+#[cfg(windows)]
 const MAX_FRAMES: usize = 60_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -49,8 +61,10 @@ pub enum State {
 /// One present event: (process id, timestamp, came from DXGI).
 type Frame = (u32, i64, bool);
 
+#[cfg(windows)]
 static FRAMES: Mutex<VecDeque<Frame>> = Mutex::new(VecDeque::new());
 
+#[cfg(windows)]
 unsafe extern "system" fn on_event(rec: *mut EVENT_RECORD) {
     let rec = &*rec;
     let h = &rec.EventHeader;
@@ -79,12 +93,14 @@ unsafe extern "system" fn on_event(rec: *mut EVENT_RECORD) {
     }
 }
 
+#[cfg(windows)]
 fn now_ticks() -> i64 {
     let mut ft = FILETIME::default();
     unsafe { GetSystemTimeAsFileTime(&mut ft) };
     ft.as_u64() as i64
 }
 
+#[cfg(windows)]
 /// Process id owning the foreground window (the full-screen game).
 pub fn foreground_pid() -> u32 {
     let mut pid = 0u32;
@@ -133,6 +149,7 @@ pub fn compute(times: &[i64], now: i64) -> Option<FrameStats> {
     Some(FrameStats { fps: (1000.0 / avg) as f32, low1: pct(0.99), low01: pct(0.999), frametime_ms: avg as f32 })
 }
 
+#[cfg(windows)]
 pub struct Tracker {
     pub state: State,
     session: u64,
@@ -142,6 +159,7 @@ pub struct Tracker {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(windows)]
 impl Tracker {
     pub fn new() -> Self {
         Self {
@@ -253,11 +271,32 @@ impl Tracker {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Tracker {
     fn drop(&mut self) {
         if self.state == State::Running {
             self.stop();
         }
+    }
+}
+
+/// Linux has no system-wide frame-present events (nothing like ETW), so the game bar's frame
+/// readouts show "n/a".
+#[cfg(target_os = "linux")]
+pub struct Tracker {
+    pub state: State,
+}
+
+#[cfg(target_os = "linux")]
+impl Tracker {
+    pub fn new() -> Self {
+        Self { state: State::Off }
+    }
+    pub fn set(&mut self, on: bool) {
+        self.state = if on { State::Failed } else { State::Off };
+    }
+    pub fn stats(&self) -> Option<FrameStats> {
+        None
     }
 }
 

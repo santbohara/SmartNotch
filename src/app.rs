@@ -593,6 +593,8 @@ impl App {
         if app.cfg.nearby_receive {
             app.ensure_nearby();
         }
+        #[cfg(target_os = "linux")]
+        app.tray_menu(); // the desktop shows the menu itself: hand it the entries
         Some(app)
     }
 
@@ -645,6 +647,8 @@ impl App {
             && win::lmb_down()
             && self.hot_rect().inflate(24.0).contains(self.cursor.0, self.cursor.1);
         self.win.set_click_through(self.game_bar || (hover_mode && self.peek_link().is_none() && !drag_armed));
+        #[cfg(target_os = "linux")]
+        self.sync_input();
 
         // Render at most `fps_cap` times per second.
         let min_iv = Duration::from_secs_f32(1.0 / self.cfg.fps_cap.max(1) as f32);
@@ -681,6 +685,33 @@ impl App {
         match self.next_deadline(now) {
             Some(d) => Next::At(d),
             None => Next::Idle,
+        }
+    }
+
+    /// Linux has no "click-through except while hovered": instead the window is told which part of
+    /// it takes the pointer, whether it needs the keyboard and whether it belongs above
+    /// full-screen windows.
+    #[cfg(target_os = "linux")]
+    fn sync_input(&mut self) {
+        let area = if self.game_bar {
+            None
+        } else if self.lau_open {
+            Some(layout::pill_rect(self.cfg.style, launcher::PANEL_W, self.launcher.height()).inflate(8.0))
+        } else if self.expanded {
+            Some(self.geo.pill.inflate(10.0))
+        } else {
+            Some(self.hot_rect())
+        };
+        let typing = self.lau_open
+            || (self.expanded
+                && (self.search_active
+                    || self.task_active
+                    || self.edit_setting.is_some()
+                    || self.nearby_view.as_ref().is_some_and(|t| t.pin.is_some())));
+        self.win.set_input(area, typing, self.game_bar || !self.cfg.hide_fullscreen);
+        for (m, _) in &mut self.mirrors {
+            let pill = layout::pill_rect(self.cfg.style, COLLAPSED.0, COLLAPSED.1);
+            m.set_input(pill);
         }
     }
 
@@ -1878,7 +1909,9 @@ impl App {
         let blocked = matches!(access, notify::Access::Denied | notify::Access::Unsupported);
         if self.cfg.notifications && blocked && !self.notify_hint_shown {
             self.notify_hint_shown = true;
-            let line2 = if access == notify::Access::Denied {
+            let line2 = if cfg!(target_os = "linux") {
+                "The session bus did not allow watching notifications"
+            } else if access == notify::Access::Denied {
                 "Allow it: Settings \u{203a} Privacy \u{203a} Notifications \u{203a} desktop apps"
             } else {
                 "This Windows version has no notification listener"
@@ -1914,6 +1947,8 @@ impl App {
         if self.cfg.visibility.watches_windows() {
             self.scan_desk(); // in case an event was missed
         }
+        #[cfg(target_os = "linux")]
+        self.tray_menu(); // keep the tray's ticks current
         self.win.restack();
         for (m, _) in &self.mirrors {
             m.restack();
@@ -3413,7 +3448,7 @@ impl App {
             (8, launcher_label.as_str(), false),
             (6, "Open settings", false),
             (9, "Run setup", false),
-            (2, "Start with Windows", autostart),
+            (2, if cfg!(windows) { "Start with Windows" } else { "Start at login" }, autostart),
             (0, "", false),
             (3, "Reload config", false),
             (4, "Open config file", false),

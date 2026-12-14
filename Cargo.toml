@@ -2,13 +2,11 @@
 name = "notch-island"
 version = "12.0.0"
 edition = "2021"
-description = "A dynamic-island style notch overlay for Windows. Native Win32 + software rendering, no webview."
+description = "A dynamic-island style notch overlay for Windows and Linux. Native windows + software rendering, no webview."
 license = "MIT"
 rust-version = "1.75"
 
 [dependencies]
-winresource = "0.1"
-
 # CPU rasteriser for shapes (no PNG codec, no image stack).
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 # Pure-Rust glyph rasteriser. Fonts are read from C:\Windows\Fonts at run time,
@@ -34,9 +32,10 @@ sha2 = "0.10"
 # decoding, the toast-notification listener, Bluetooth device watcher) and the COM master-volume
 # callback. All plain Win32 calls are hand-declared in src/ffi.rs (PDH, registry, raw input too).
 # `#[implement]` (volume callback) expands to paths in `windows_core`.
+[target.'cfg(windows)'.dependencies]
 windows-core = "0.58"
 
-[dependencies.windows]
+[target.'cfg(windows)'.dependencies.windows]
 version = "0.58"
 features = [
     "Foundation",
@@ -64,6 +63,21 @@ features = [
     "Win32_Media_Audio_Endpoints",
     "Win32_System_Com",
 ]
+
+# Linux: Wayland (layer-shell) and X11 windows, D-Bus for media / notifications / devices /
+# tray / global shortcuts. All pure Rust except libxkbcommon (keyboard layouts, loaded by name).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+serde = "1"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+xkbcommon-dl = "0.4"
+x11rb = { version = "0.13", features = ["randr", "shape", "xfixes", "xtest"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+ureq = { version = "2", features = ["proxy-from-env", "native-certs"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 
 [profile.release]
 opt-level = 3

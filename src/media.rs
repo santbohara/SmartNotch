@@ -5,28 +5,42 @@
 //! nothing while nothing happens. Results go into a mutex-protected snapshot and the UI thread is
 //! woken with a posted message.
 
+#[cfg(windows)]
 use crate::ffi::{CoInitializeEx, PostMessageW, HANDLE};
+#[cfg(windows)]
 use crate::gfx::resample_box;
+#[cfg(windows)]
 use crate::util::{accent_from_avg, avg_color_premul, crop_square_bgra_to_rgba, friendly_app};
+#[cfg(windows)]
 use crate::win::{filetime_now, WM_APP_MEDIA};
+#[cfg(windows)]
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+#[cfg(windows)]
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+#[cfg(windows)]
+use std::time::Duration;
+use std::time::Instant;
 use tiny_skia::Pixmap;
+#[cfg(windows)]
 use windows::core::Interface;
+#[cfg(windows)]
 use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
+#[cfg(windows)]
 use windows::Graphics::Imaging::{
     BitmapAlphaMode, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapTransform, ColorManagementMode,
     ExifOrientationMode,
 };
+#[cfg(windows)]
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionMediaProperties as MediaProps,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as PbStatus,
 };
+#[cfg(windows)]
 use windows::Storage::Streams::IRandomAccessStream;
 
+#[cfg(windows)]
 /// Edge length of the album-art texture kept in RAM (64 KB).
 const ART_SIDE: u32 = 128;
 
@@ -105,6 +119,7 @@ impl MediaView {
     }
 }
 
+#[cfg(windows)]
 pub fn spawn(hwnd: HANDLE, want_art: bool) -> (Sender<Msg>, Arc<Mutex<Shared>>) {
     let (tx, rx) = channel();
     let shared = Arc::new(Mutex::new(Shared::default()));
@@ -116,6 +131,7 @@ pub fn spawn(hwnd: HANDLE, want_art: bool) -> (Sender<Msg>, Arc<Mutex<Shared>>) 
     (tx, shared)
 }
 
+#[cfg(windows)]
 struct Bound {
     session: Session,
     t_props: EventRegistrationToken,
@@ -123,6 +139,7 @@ struct Bound {
     t_time: EventRegistrationToken,
 }
 
+#[cfg(windows)]
 struct Worker {
     manager: Manager,
     tx: Sender<Msg>,
@@ -142,10 +159,13 @@ struct Worker {
     playing: bool,
 }
 
+#[cfg(windows)]
 /// Cover retries for a new track (one every `ART_RETRY`), before giving up / accepting.
 const ART_TRIES: u32 = 6;
+#[cfg(windows)]
 const ART_RETRY: Duration = Duration::from_millis(400);
 
+#[cfg(windows)]
 fn art_hash(a: &Art) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -163,6 +183,7 @@ pub fn stale_cover(prev: Option<&(u64, String)>, hash: u64, album: &str, last_tr
     }
 }
 
+#[cfg(windows)]
 fn run(hwnd: HANDLE, tx: Sender<Msg>, rx: Receiver<Msg>, shared: Arc<Mutex<Shared>>, want_art: bool) {
     unsafe { CoInitializeEx(std::ptr::null_mut(), 0) }; // COINIT_MULTITHREADED
     let manager = match Manager::RequestAsync().and_then(|op| op.get()) {
@@ -228,6 +249,7 @@ fn run(hwnd: HANDLE, tx: Sender<Msg>, rx: Receiver<Msg>, shared: Arc<Mutex<Share
     }
 }
 
+#[cfg(windows)]
 impl Worker {
     fn art_pending(&self) -> bool {
         self.want_art && !self.have_art && !self.last_key.is_empty() && self.art_tries < ART_TRIES
@@ -428,6 +450,7 @@ impl Worker {
     }
 }
 
+#[cfg(windows)]
 /// Decode the session thumbnail with the Windows imaging stack (JPEG/PNG/WebP/...), scale it down
 /// in the decoder, centre-crop to a square and shrink to the art texture size.
 fn load_art(props: &MediaProps) -> Option<Art> {
@@ -470,6 +493,12 @@ fn load_art(props: &MediaProps) -> Option<Art> {
     let (r, g, b) = avg_color_premul(&rgba);
     Some(Art { rgba, side: ART_SIDE, accent: accent_from_avg(r, g, b) })
 }
+
+#[cfg(target_os = "linux")]
+#[path = "linux/media.rs"]
+mod os;
+#[cfg(target_os = "linux")]
+pub use os::{spawn};
 
 #[cfg(test)]
 mod tests {

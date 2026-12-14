@@ -156,7 +156,7 @@ pub const ROWS: [Row; 56] = [
     Row { id: Id::TextScale, label: "Text size", ctl: Ctl::Step },
     Row { id: Id::Fps, label: "Frame rate", ctl: Ctl::Seg(&["30", "60", "120"]) },
     Row { id: Id::NetSpeed, label: "Live network speed", ctl: Ctl::Toggle },
-    Row { id: Id::Autostart, label: "Start with Windows", ctl: Ctl::Toggle },
+    Row { id: Id::Autostart, label: if cfg!(windows) { "Start with Windows" } else { "Start at login" }, ctl: Ctl::Toggle },
     Row { id: Id::ConfigFile, label: "Config file", ctl: Ctl::Buttons(&["Open", "Reload"]) },
     Row { id: Id::SoundsOn, label: "Sounds", ctl: Ctl::Toggle },
     Row { id: Id::SoundVolume, label: "Volume", ctl: Ctl::Step },

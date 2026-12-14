@@ -7,13 +7,25 @@
 //! found"), so the worker falls back to polling the toast list every 2 s while notification
 //! peeks are on - new toasts are recognised by their id. With the setting off it only sleeps.
 //!
+#[cfg(windows)]
 use crate::ffi::{PostMessageW, HANDLE};
+#[cfg(windows)]
 use crate::win::WM_APP_NOTIFY;
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+use std::sync::mpsc::Sender;
+#[cfg(windows)]
+use std::sync::mpsc::{channel, RecvTimeoutError};
+#[cfg(windows)]
+use std::sync::Mutex;
+#[cfg(windows)]
+use std::sync::Arc;
+#[cfg(windows)]
 use std::time::Duration;
+#[cfg(windows)]
 use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
+#[cfg(windows)]
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
+#[cfg(windows)]
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
 
 #[derive(Clone, Debug, Default)]
@@ -57,6 +69,7 @@ pub fn title_body<I: IntoIterator<Item = String>>(texts: I) -> (String, String) 
     (it.next().unwrap_or_default(), it.next().unwrap_or_default())
 }
 
+#[cfg(windows)]
 fn to_notif(n: &UserNotification) -> Option<Notif> {
     let info = n.AppInfo().ok();
     let app = info
@@ -78,6 +91,7 @@ fn to_notif(n: &UserNotification) -> Option<Notif> {
     Some(Notif { app, aumid, title, body })
 }
 
+#[cfg(windows)]
 /// Ids of the current toasts, plus the newest one that is not in `seen`.
 fn poll(listener: &UserNotificationListener, seen: &[u32]) -> Option<(Vec<u32>, Option<Notif>)> {
     let list = listener.GetNotificationsAsync(NotificationKinds::Toast).ok()?.get().ok()?;
@@ -101,6 +115,7 @@ pub fn is_new(baseline: bool, fresh: bool) -> bool {
     baseline && fresh
 }
 
+#[cfg(windows)]
 fn access_now(listener: &UserNotificationListener, ask: bool) -> Access {
     let status = if ask {
         listener.RequestAccessAsync().ok().and_then(|op| op.get().ok())
@@ -115,6 +130,7 @@ fn access_now(listener: &UserNotificationListener, ask: bool) -> Access {
     }
 }
 
+#[cfg(windows)]
 fn publish(shared: &Mutex<Shared>, hwnd: HANDLE, n: Notif) {
     let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
     g.generation += 1;
@@ -123,6 +139,7 @@ fn publish(shared: &Mutex<Shared>, hwnd: HANDLE, n: Notif) {
     unsafe { PostMessageW(hwnd, WM_APP_NOTIFY, 0, 0) };
 }
 
+#[cfg(windows)]
 /// Returns the command sender and the shared slot the UI thread polls after each `Ev::Notify`
 /// (posted for new toasts and for access changes).
 pub fn spawn(hwnd: HANDLE, enabled: bool) -> (Sender<Msg>, Arc<Mutex<Shared>>) {
@@ -227,6 +244,12 @@ pub fn spawn(hwnd: HANDLE, enabled: bool) -> (Sender<Msg>, Arc<Mutex<Shared>>) {
     });
     (tx, shared)
 }
+
+#[cfg(target_os = "linux")]
+#[path = "linux/notify.rs"]
+mod os;
+#[cfg(target_os = "linux")]
+pub use os::{spawn};
 
 #[cfg(test)]
 mod tests {

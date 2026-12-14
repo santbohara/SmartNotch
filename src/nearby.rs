@@ -265,8 +265,11 @@ fn fingerprint_of(cert: &[u8]) -> String {
 }
 
 pub fn alias() -> String {
-    std::env::var("COMPUTERNAME")
-        .ok()
+    #[cfg(windows)]
+    let host = std::env::var("COMPUTERNAME").ok();
+    #[cfg(target_os = "linux")]
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").ok().map(|h| h.trim().to_string());
+    host
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Notch Island".to_string())
 }
@@ -285,9 +288,11 @@ fn protocol() -> &'static str {
     }
 }
 
+const DEVICE_MODEL: &str = if cfg!(windows) { "Windows" } else { "Linux" };
+
 fn info_json(announce: bool) -> String {
     format!(
-        "{{\"alias\":\"{}\",\"version\":\"2.1\",\"deviceModel\":\"Windows\",\"deviceType\":\"desktop\",\
+        "{{\"alias\":\"{}\",\"version\":\"2.1\",\"deviceModel\":\"{DEVICE_MODEL}\",\"deviceType\":\"desktop\",\
          \"fingerprint\":\"{}\",\"port\":{PORT},\"protocol\":\"{}\",\"download\":{},\"announce\":{announce}}}",
         esc(&alias()),
         esc(fingerprint()),

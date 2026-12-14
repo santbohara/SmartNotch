@@ -26,6 +26,9 @@ fn main() {
 
     // Only the Windows toolchains have a resource compiler (rc.exe for MSVC, windres for GNU);
     // elsewhere skip the resource instead of failing a build that has nothing to do with it.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
     match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
         Ok("msvc") | Ok("gnu") => {}
         _ => return,
