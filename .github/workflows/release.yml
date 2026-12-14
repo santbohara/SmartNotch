@@ -1,6 +1,6 @@
 name: Build and release
 
-# Builds the Windows .exe and the Linux archive, each on its own system.
+# Builds the Windows .exe and, for Linux, a .deb, .rpm, AppImage and archive.
 # - Pull request: test and build; the files are kept as workflow artifacts.
 # - Push a v* tag: also attach them to that tag's release (a new one starts as a draft).
 # - Run by hand with a tag: build that tag and attach the files to its release.
@@ -60,6 +60,49 @@ jobs:
           cp target/release/notch-island LICENSE pkg/notch-island/
           tar -C pkg --owner=0 --group=0 -czf dist/notch-island-linux-x86_64.tar.gz notch-island
 
+      # The packaging files come from the workflow's own commit, so older tags can be packaged too.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: runner.os == 'Linux'
+        with:
+          path: .pipeline
+          sparse-checkout: packaging
+
+      - name: Get the packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          cd "$RUNNER_TEMP"
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          curl -fsSLo appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -fsSLo appimage-runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          sha256sum -c <<'SUMS'
+          ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  appimage-runtime
+          SUMS
+          chmod +x appimagetool
+
+      - name: Build the .deb, .rpm and AppImage
+        if: runner.os == 'Linux'
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag=$INPUT_TAG
+          if [ -z "$tag" ] && [ "$GITHUB_REF_TYPE" = tag ]; then tag=$GITHUB_REF_NAME; fi
+          version=$(printf '%s' "${tag#v}" | tr - '~')
+          APPIMAGETOOL=$RUNNER_TEMP/appimagetool APPIMAGE_RUNTIME=$RUNNER_TEMP/appimage-runtime \
+            sh .pipeline/packaging/build.sh target/release/notch-island "${version:-0.0.0}" dist
+
+      - name: Install each package and run it
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./dist/*.deb
+          notch-island --help
+          sudo apt-get remove -y notch-island
+          docker run --rm -v "$PWD/dist:/dist:ro" fedora:latest sh -c 'dnf install -y /dist/*.rpm && notch-island --help'
+          chmod +x dist/*.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 dist/*.AppImage --help
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.name }}
@@ -85,7 +128,7 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           cd dist
-          sha256sum notch-island.exe notch-island-linux-x86_64.tar.gz > SHA256SUMS.txt
+          sha256sum notch-island* > SHA256SUMS.txt
           gh release view "$TAG" -R "$REPO" > /dev/null 2>&1 ||
             gh release create "$TAG" -R "$REPO" --verify-tag --draft --title "$TAG" --generate-notes
-          gh release upload "$TAG" -R "$REPO" --clobber notch-island.exe notch-island-linux-x86_64.tar.gz LICENSE SHA256SUMS.txt
+          gh release upload "$TAG" -R "$REPO" --clobber *

@@ -42,7 +42,7 @@ cargo build --release
 
 The result is `target\release\notch-island.exe`, one self-contained file. Fonts are read from `C:\Windows\Fonts`.
 
-GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)) builds both systems on every pull request. Pushing a `v*` tag attaches the Windows `.exe` and the Linux archive to that tag's release, creating a draft if there is none.
+GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)) builds both systems on every pull request. Pushing a `v*` tag attaches the Windows `.exe` and the Linux `.deb`, `.rpm`, AppImage and archive to that tag's release, creating a draft if there is none.
 
 `cargo test` runs the unit tests of the pure modules.
 
@@ -52,7 +52,17 @@ GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)) 
 
 ### Install
 
-Requirements: Rust 1.89+ and `gcc` to build.
+Download a package from the [latest release](https://github.com/santbohara/SmartNotch/releases/latest) (x86_64, glibc 2.35 or newer):
+
+```
+sudo apt install ./notch-island_*_amd64.deb      # Debian, Ubuntu
+sudo dnf install ./notch-island-*.x86_64.rpm     # Fedora
+chmod +x notch-island-*.AppImage                 # anywhere else: then run the file
+```
+
+The AppImage adds no menu entry, so expect no global shortcuts with it.
+
+Or build from source, which needs Rust 1.89+ and `gcc`:
 
 ```
 ./install.sh

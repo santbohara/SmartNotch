@@ -38,12 +38,7 @@ Categories=Utility;
 StartupNotify=false
 EOF
 
-cat > "$ICON" <<EOF
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect x="2.5" y="9.5" width="27" height="13" rx="6.5" fill="#000" stroke="#fff" stroke-width="1.5"/>
-  <circle cx="22.5" cy="16" r="2.4" fill="#7aa8ff"/>
-</svg>
-EOF
+install -m 644 "packaging/$APP_ID.svg" "$ICON"
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$DESKTOP")" || true
 

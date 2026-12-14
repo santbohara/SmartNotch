@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Notch Island
+Comment=Dynamic island overlay
+Exec=notch-island
+Icon=org.notchisland.NotchIsland
+Categories=Utility;
+StartupNotify=false
