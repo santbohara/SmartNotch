@@ -31,6 +31,12 @@ https://github.com/user-attachments/assets/e703c9b2-f169-4288-8696-7e823f756f38
 
 ### Windows
 
+**Install:** download `notch-island-<version>-windows-x64-setup.exe` from the [latest release](https://github.com/santbohara/SmartNotch/releases/latest) and run it. It installs for your user only (no administrator prompt) to `%LOCALAPPDATA%\Programs\Notch Island`, adds a Start menu entry, and by default starts Notch Island every time you sign in. Untick that on the options page, or switch **Start with Windows** off later in Settings or the tray menu. Remove it under Settings > Apps; the uninstaller asks whether to keep your settings (`%APPDATA%\NotchIsland`). The setup program is not code-signed, so SmartScreen may show "Windows protected your PC": choose **More info**, then **Run anyway**.
+
+The portable `notch-island.exe` needs no install, but "Start with Windows" then remembers the folder it was started from, so move it first and switch the option on afterwards. The installer's script is [packaging/windows/notch-island.iss](packaging/windows/notch-island.iss) (Inno Setup 6).
+
+**Build:**
+
 Requirements: Windows 10 1809+ or Windows 11, Rust 1.75+ (stable), MSVC build tools.
 
 ```
@@ -42,7 +48,7 @@ cargo build --release
 
 The result is `target\release\notch-island.exe`, one self-contained file. Fonts are read from `C:\Windows\Fonts`.
 
-GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)) builds both systems on every pull request. Pushing a `v*` tag attaches the Windows `.exe` and the Linux `.deb`, `.rpm`, AppImage and archive to that tag's release, creating a draft if there is none.
+GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)) builds both systems on every pull request. Pushing a `v*` tag attaches the Windows setup program and portable `.exe` and the Linux `.deb`, `.rpm`, AppImage and archive to that tag's release, creating a draft if there is none. On Windows the workflow also installs and uninstalls the setup program once to check it.
 
 `cargo test` runs the unit tests of the pure modules.
 
