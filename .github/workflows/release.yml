@@ -1,6 +1,7 @@
 name: Build and release
 
-# Builds the Windows .exe and, for Linux, a .deb, .rpm, AppImage and archive.
+# Builds, for Windows, the setup program and the portable .exe and, for Linux, a .deb, .rpm,
+# AppImage and archive.
 # - Pull request: test and build; the files are kept as workflow artifacts.
 # - Push a v* tag: also attach them to that tag's release (a new one starts as a draft).
 # - Run by hand with a tag: build that tag and attach the files to its release.
@@ -62,10 +63,49 @@ jobs:
 
       # The packaging files come from the workflow's own commit, so older tags can be packaged too.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: runner.os == 'Linux'
         with:
           path: .pipeline
-          sparse-checkout: packaging
+          sparse-checkout: |
+            packaging
+            assets
+
+      - name: Build the Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          # Inno Setup 6.7.1 from Chocolatey, which checks the download against its own checksum.
+          choco install innosetup --version=6.7.1 --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw "Could not install Inno Setup" }
+          $tag = $env:INPUT_TAG
+          if (-not $tag -and $env:GITHUB_REF_TYPE -eq 'tag') { $tag = $env:GITHUB_REF_NAME }
+          $version = $tag -replace '^v', ''
+          if (-not $version) { $version = '0.0.0' }
+          $root = (Get-Location).Path
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp `
+            "/DAppVersion=$version" "/DSourceExe=$root\dist\notch-island.exe" `
+            "/DLicenseFile=$root\LICENSE" "/DOutputDir=$root\dist" `
+            "$root\.pipeline\packaging\windows\notch-island.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      - name: Install, check and uninstall the installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\*-setup.exe).FullName
+          $dir = Join-Path $env:RUNNER_TEMP 'NotchIsland'
+          $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Setup exited with $($p.ExitCode)" }
+          if (-not (Test-Path "$dir\notch-island.exe")) { throw "notch-island.exe was not installed" }
+          if (-not (Test-Path "$dir\unins000.exe")) { throw "No uninstaller was installed" }
+          $run = (Get-ItemProperty $runKey).NotchIsland
+          if ($run -ne "`"$dir\notch-island.exe`"") { throw "Start-at-sign-in entry is wrong: $run" }
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path "$dir\notch-island.exe"); $i++) { Start-Sleep 1 }
+          if (Test-Path "$dir\notch-island.exe") { throw "Uninstall left notch-island.exe behind" }
+          if ($null -ne (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).NotchIsland) { throw "Uninstall left the start-at-sign-in entry behind" }
 
       - name: Get the packaging tools
         if: runner.os == 'Linux'
