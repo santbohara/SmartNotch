@@ -694,11 +694,17 @@ impl App {
     #[cfg(target_os = "linux")]
     fn sync_input(&mut self) {
         let area = if self.game_bar {
-            None
+        None
         } else if self.lau_open {
-            Some(layout::pill_rect(self.cfg.style, launcher::PANEL_W, self.launcher.height()).inflate(8.0))
+            Some(layout::pill_rect(
+                self.cfg.style,
+                launcher::PANEL_W,
+                self.launcher.height(),
+            ).inflate(8.0))
         } else if self.expanded {
             Some(self.geo.pill.inflate(10.0))
+        } else if self.tucked() {
+            Some(self.tucked_rect())
         } else {
             Some(self.hot_rect())
         };
@@ -797,6 +803,19 @@ impl App {
         let (w, h) = if self.peek.is_some() { PEEK } else { COLLAPSED };
         let base = layout::pill_rect(self.cfg.style, w, h);
         Rect::new(base.x - 8.0, 0.0, base.w + 16.0, base.bottom() + 4.0)
+    }
+    fn tucked_rect(&self) -> Rect {
+    let width = 48.0;
+    let height = 4.0;
+
+    let base = layout::pill_rect(self.cfg.style, COLLAPSED.0, COLLAPSED.1);
+
+    Rect::new(
+        base.x + (base.w - width) / 2.0,
+        0.0,
+        width,
+        height,
+    )
     }
 
     fn update_hover(&mut self, now: Instant) {
@@ -2016,7 +2035,11 @@ impl App {
         } else if self.expanded {
             self.reveal.hold();
         } else {
-            let over = self.hot_rect().contains(cx, cy);
+            let over = if self.tucked() {
+    self.tucked_rect().contains(cx, cy)
+} else {
+    self.hot_rect().contains(cx, cy)
+};
             self.reveal.update(now, over && cy < REVEAL_EDGE, over, ms(self.cfg.collapse_delay_ms));
         }
     }
