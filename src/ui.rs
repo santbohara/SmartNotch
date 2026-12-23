@@ -182,6 +182,8 @@ pub struct Scene<'a> {
     pub autostart: bool,
     /// 1 -> 0 fade of the "Saved" note after a settings change.
     pub saved: f32,
+    /// A problem to show in place of this settings row's label.
+    pub row_note: Option<(settings::Id, &'static str)>,
     pub timer: TimerView,
     /// (row index, 0..1 intensity) of the row that was just copied.
     pub flash: Option<(usize, f32)>,
@@ -2632,6 +2634,9 @@ fn settings_grid(cv: &mut Canvas, sc: &Scene, page: &settings::Page, ox: f32, a:
     }
 }
 
+/// A problem reported in a settings row.
+const NOTE_RED: (u8, u8, u8) = (255, 120, 110);
+
 /// A category page: its rows, one per line (scrolls when there are more than four).
 fn settings_list(cv: &mut Canvas, sc: &Scene, page: &settings::Page, ox: f32, a: f32) {
     let g = sc.geo;
@@ -2649,7 +2654,10 @@ fn settings_list(cv: &mut Canvas, sc: &Scene, page: &settings::Page, ox: f32, a:
         if hov_row && row.ctl == Ctl::Toggle {
             cv.fill_rrect(Rect::new(c.x + ox, y + 2.0, c.w, ROW_H - 4.0), 9.0, white(0.06 * a));
         }
-        cv.text(row.label, c.x + ox + 8.0, y + 18.5, 12.5, Weight::Regular, WHITE, 0.88 * a);
+        match sc.row_note.filter(|(id, _)| *id == row.id) {
+            Some((_, note)) => cv.text(note, c.x + ox + 8.0, y + 18.5, 12.5, Weight::Semibold, NOTE_RED, a),
+            None => cv.text(row.label, c.x + ox + 8.0, y + 18.5, 12.5, Weight::Regular, WHITE, 0.88 * a),
+        };
 
         let (rects, n) = settings::sub_rects_with(row.ctl, page.chips_for(row.ctl), right, y);
         let hov_sub = |k: usize| matches!(sc.hover, Hit::Set(j, s) if j == i && s as usize == k);

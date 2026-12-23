@@ -38,6 +38,8 @@ pub const WM_APP_WIFI: u32 = WM_APP + 10;
 pub const WM_APP_AGENDA: u32 = WM_APP + 11;
 pub const WM_APP_SETUP: u32 = WM_APP + 12;
 pub const WM_APP_NEARBY: u32 = WM_APP + 13;
+/// A spoken text is ready (see `speech::spawn`).
+pub const WM_APP_SPEECH: u32 = WM_APP + 19;
 pub const WM_APP_WINDOWS: u32 = WM_APP + 14;
 /// Charger or battery level changed.
 pub const WM_APP_POWER: u32 = WM_APP + 15;
@@ -85,6 +87,7 @@ pub enum Ev {
     Windows,
     Nearby,
     Setup,
+    Speech,
     Char(char),
     Key(usize),
     CtrlKey(launcher::CtrlKey),
@@ -155,6 +158,7 @@ pub fn pump() {
             WM_APP_WIFI => Ev::Wifi,
             WM_APP_AGENDA => Ev::Agenda,
             WM_APP_SETUP => Ev::Setup,
+            WM_APP_SPEECH => Ev::Speech,
             WM_APP_NEARBY => Ev::Nearby,
             WM_APP_WINDOWS => {
                 desktop::acknowledge();
