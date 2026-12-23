@@ -9,7 +9,7 @@
 use crate::agenda::WeekStart;
 use crate::display::{Choice, Visibility};
 use crate::config::{
-    gb, sev, AlarmRepeat, AlarmTone, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode, SoundPack, MIN_TEXT_SCALE,
+    gb, sev, AlarmRepeat, AlarmTone, ChimeStyle, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode, SoundPack, CHIME_STEPS, MIN_TEXT_SCALE,
 };
 use crate::google;
 use crate::weather::Units;
@@ -77,6 +77,13 @@ pub enum Id {
     EventSounds,
     AlarmTone,
     AlarmRepeat,
+    ChimeEvery,
+    ChimeStyle,
+    ChimeVoice,
+    ChimeHours,
+    ChimeFrom,
+    ChimeUntil,
+    ChimePlay,
     SoundFiles,
     ShelfPeek,
     ShelfMode,
@@ -117,7 +124,7 @@ pub struct Row {
     pub ctl: Ctl,
 }
 
-pub const ROWS: [Row; 56] = [
+pub const ROWS: [Row; 63] = [
     Row { id: Id::ExpandOn, label: "Expand on", ctl: Ctl::Seg(&["Hover", "Click"]) },
     Row { id: Id::Style, label: "Style", ctl: Ctl::Seg(&["Notch", "Island"]) },
     Row { id: Id::Accent, label: "Accent colour", ctl: Ctl::Swatch },
@@ -165,6 +172,13 @@ pub const ROWS: [Row; 56] = [
     Row { id: Id::EventSounds, label: "Event sounds", ctl: Ctl::Chips(&["Notify", "Power", "Copy", "BT"]) },
     Row { id: Id::AlarmTone, label: "Timer alarm", ctl: Ctl::Seg(&["Off", "Chime", "Beep", "Bell"]) },
     Row { id: Id::AlarmRepeat, label: "Alarm repeat", ctl: Ctl::Seg(&["Once", "3\u{d7}", "Loop"]) },
+    Row { id: Id::ChimeEvery, label: "Clock chime", ctl: Ctl::Step },
+    Row { id: Id::ChimeStyle, label: "Clock chime plays", ctl: Ctl::Seg(&["Voice", "Tone", "Both"]) },
+    Row { id: Id::ChimeVoice, label: "Chime voice", ctl: Ctl::Seg(&["Female", "Male"]) },
+    Row { id: Id::ChimeHours, label: "Chime hours", ctl: Ctl::Seg(&["12 h", "24 h"]) },
+    Row { id: Id::ChimeFrom, label: "Chime quiet from", ctl: Ctl::Step },
+    Row { id: Id::ChimeUntil, label: "Chime quiet until", ctl: Ctl::Step },
+    Row { id: Id::ChimePlay, label: "Play chime now", ctl: Ctl::Buttons(&["Play"]) },
     Row { id: Id::SoundFiles, label: "Own sounds (.wav)", ctl: Ctl::Buttons(&["Folder", "Reload"]) },
     Row { id: Id::ShelfPeek, label: "Open shelf on file drag", ctl: Ctl::Toggle },
     Row { id: Id::ShelfMode, label: "Shelf keeps", ctl: Ctl::Seg(&["Links", "Copies"]) },
@@ -275,7 +289,7 @@ pub fn grid_label(id: Id) -> &'static str {
     }
 }
 
-pub const MAX_PAGE_ROWS: usize = 12;
+pub const MAX_PAGE_ROWS: usize = 15;
 
 /// The rows currently shown on a category page (some depend on other settings).
 #[derive(Clone, Copy, Debug)]
@@ -299,7 +313,8 @@ impl RowList {
     }
 }
 
-/// Rows of a category. Sounds shows only the master switch while sounds are off, and Focus shows
+/// Rows of a category. Sounds shows only the master switch while sounds are off and the clock
+/// chime's details only while it is on, and Focus shows
 /// the game-bar chips only while "Full screen behaviour" is "Game bar".
 pub fn rows_of(cat: Cat, c: &Config) -> RowList {
     match cat {
@@ -343,7 +358,7 @@ pub fn rows_of(cat: Cat, c: &Config) -> RowList {
         ]),
         Cat::Sounds => {
             if c.sounds {
-                RowList::from(&[
+                let mut ids = vec![
                     Id::SoundsOn,
                     Id::SoundVolume,
                     Id::SoundPack,
@@ -351,8 +366,13 @@ pub fn rows_of(cat: Cat, c: &Config) -> RowList {
                     Id::EventSounds,
                     Id::AlarmTone,
                     Id::AlarmRepeat,
-                    Id::SoundFiles,
-                ])
+                    Id::ChimeEvery,
+                ];
+                if c.chime_every != 0 {
+                    ids.extend([Id::ChimeStyle, Id::ChimeVoice, Id::ChimeHours, Id::ChimeFrom, Id::ChimeUntil, Id::ChimePlay]);
+                }
+                ids.push(Id::SoundFiles);
+                RowList::from(&ids)
             } else {
                 RowList::from(&[Id::SoundsOn])
             }
@@ -399,7 +419,7 @@ pub fn summary(cat: Cat, c: &Config) -> String {
                     SoundPack::Glass => "Glass",
                     SoundPack::Retro => "Retro",
                 };
-                format!("{pack} \u{b7} {}%", c.sound_volume)
+                format!("{pack} \u{b7} {}", volume_text(c))
             } else {
                 "Off".to_string()
             }
@@ -722,6 +742,8 @@ pub fn seg_selected(id: Id, c: &Config) -> Option<usize> {
         Id::WeatherUnits => Some((c.weather_units == Units::Fahrenheit) as usize),
         Id::WeekStart => Some((c.week_start == WeekStart::Sunday) as usize),
         Id::Clock24h => Some(c.clock_24h as usize),
+        Id::ChimeHours => Some(c.chime_24h as usize),
+        Id::ChimeVoice => Some(c.chime_male as usize),
         Id::FullscreenMode => Some((c.fullscreen_mode == FullscreenMode::GameBar) as usize),
         Id::Dnd => Some(match c.dnd {
             Dnd::Off => 0,
@@ -750,6 +772,11 @@ pub fn seg_selected(id: Id, c: &Config) -> Option<usize> {
             AlarmRepeat::Once => 0,
             AlarmRepeat::Three => 1,
             AlarmRepeat::Loop => 2,
+        }),
+        Id::ChimeStyle => Some(match c.chime_style {
+            ChimeStyle::Voice => 0,
+            ChimeStyle::Tone => 1,
+            ChimeStyle::Both => 2,
         }),
         _ => None,
     }
@@ -827,11 +854,36 @@ pub fn text_store(id: Id, s: &str) -> String {
     }
 }
 
+/// The sound volume. Zero silences everything, the timer alarm included, so it is spelled out.
+fn volume_text(c: &Config) -> String {
+    if c.sound_volume == 0 {
+        "Muted".to_string()
+    } else {
+        format!("{}%", c.sound_volume)
+    }
+}
+
+/// A full hour in the clock's own form: "22:00" or "10 PM".
+fn hour_text(hour: u32, c: &Config) -> String {
+    if c.clock_24h {
+        format!("{hour:02}:00")
+    } else {
+        format!("{} {}", if hour % 12 == 0 { 12 } else { hour % 12 }, if hour < 12 { "AM" } else { "PM" })
+    }
+}
+
 pub fn step_text(id: Id, c: &Config) -> String {
     match id {
         Id::HistorySize => c.history_size.to_string(),
         Id::HoverDelay => format!("{} ms", c.hover_delay_ms),
-        Id::SoundVolume => format!("{}%", c.sound_volume),
+        Id::SoundVolume => volume_text(c),
+        Id::ChimeEvery => match c.chime_every {
+            0 => "Off".to_string(),
+            m if m % 60 == 0 => format!("{} h", m / 60),
+            m => format!("{m} min"),
+        },
+        Id::ChimeFrom => hour_text(c.chime_quiet_from, c),
+        Id::ChimeUntil => hour_text(c.chime_quiet_until, c),
         Id::UiScale => format!("{}%", c.ui_scale),
         Id::AgendaLead => format!("{} min", c.agenda_lead_min),
         Id::AgendaDays => format!("{} days", c.agenda_days),
@@ -904,6 +956,8 @@ pub enum Action {
     OpenConfig,
     /// Open the folder for your own `.wav` files (created on demand).
     OpenSounds,
+    /// Play the clock chime for the current time.
+    PlayChime,
     Reload,
 }
 
@@ -1002,6 +1056,8 @@ pub fn apply(c: &mut Config, autostart: bool, id: Id, sub: usize) -> Action {
         }
         Id::WeekStart => c.week_start = if sub == 1 { WeekStart::Sunday } else { WeekStart::Monday },
         Id::Clock24h => c.clock_24h = sub == 1,
+        Id::ChimeHours => c.chime_24h = sub == 1,
+        Id::ChimeVoice => c.chime_male = sub == 1,
         Id::UiScale => {
             let d = if sub == 0 { -1 } else { 1 };
             c.ui_scale = step(c.ui_scale as i64, d, 5, 80, 150) as u32;
@@ -1043,8 +1099,24 @@ pub fn apply(c: &mut Config, autostart: bool, id: Id, sub: usize) -> Action {
                 _ => AlarmRepeat::Three,
             }
         }
+        Id::ChimeEvery => {
+            let i = CHIME_STEPS.iter().position(|&m| m == c.chime_every).unwrap_or(0);
+            let next = if sub == 0 { i.saturating_sub(1) } else { (i + 1).min(CHIME_STEPS.len() - 1) };
+            c.chime_every = CHIME_STEPS[next];
+        }
+        Id::ChimeStyle => {
+            c.chime_style = match sub {
+                1 => ChimeStyle::Tone,
+                2 => ChimeStyle::Both,
+                _ => ChimeStyle::Voice,
+            }
+        }
+        // Hours wrap around midnight.
+        Id::ChimeFrom => c.chime_quiet_from = (c.chime_quiet_from + if sub == 0 { 23 } else { 1 }) % 24,
+        Id::ChimeUntil => c.chime_quiet_until = (c.chime_quiet_until + if sub == 0 { 23 } else { 1 }) % 24,
         Id::Autostart => return Action::Autostart(!autostart),
         Id::ConfigFile => return if sub == 0 { Action::OpenConfig } else { Action::Reload },
+        Id::ChimePlay => return Action::PlayChime,
         Id::SoundFiles => return if sub == 0 { Action::OpenSounds } else { Action::Reload },
         // Text rows are edited in the island itself; the app stores the typed value.
         Id::NearbyPin | Id::NearbyFolder => {}
@@ -1076,8 +1148,11 @@ mod tests {
         assert_eq!(display_selected(&c), None);
     }
 
+    /// Switches that fit the Peeks grid, which does not scroll.
+    const GRID_CELLS: usize = 12;
+
     fn all_on() -> Config {
-        Config { sounds: true, fullscreen_mode: FullscreenMode::GameBar, ..Config::default() }
+        Config { sounds: true, chime_every: 60, fullscreen_mode: FullscreenMode::GameBar, ..Config::default() }
     }
 
     #[test]
@@ -1142,7 +1217,11 @@ mod tests {
         assert_eq!(rows_of(Cat::Focus, &c).len(), 3); // game-bar chips hidden
         c.fullscreen_mode = FullscreenMode::GameBar;
         assert_eq!(rows_of(Cat::Focus, &c).len(), 5);
-        assert_eq!(rows_of(Cat::Sounds, &c).len(), 8);
+        assert_eq!(rows_of(Cat::Sounds, &c).len(), 9);
+        c.chime_every = 15;
+        assert_eq!(rows_of(Cat::Sounds, &c).len(), 15);
+        assert_eq!(rows_of(Cat::Sounds, &c).as_slice()[14], Id::SoundFiles);
+        c.chime_every = 0;
         c.sounds = false;
         assert_eq!(rows_of(Cat::Sounds, &c).as_slice(), &[Id::SoundsOn]);
         // Focus (game bar on), General, Sounds and Data scroll; Look and the Peeks grid fit exactly.
@@ -1152,7 +1231,7 @@ mod tests {
         assert_eq!(Page::new(Some(Cat::Peeks), &c).max_scroll(), 0.0);
         assert_eq!(Page::new(None, &c).max_scroll(), 0.0);
         c.sounds = true;
-        assert_eq!(Page::new(Some(Cat::Sounds), &c).max_scroll(), 4.0);
+        assert_eq!(Page::new(Some(Cat::Sounds), &c).max_scroll(), 5.0);
     }
 
     #[test]
@@ -1183,14 +1262,14 @@ mod tests {
             assert_eq!(row(id).ctl, Ctl::Toggle, "{id:?}");
             assert!(!grid_label(id).is_empty());
         }
-        assert!(rows_of(Cat::Peeks, &c).len() <= MAX_PAGE_ROWS);
+        assert!(rows_of(Cat::Peeks, &c).len() <= GRID_CELLS);
     }
 
     #[test]
     fn cards_and_grid_fit_the_content_area_without_overlap() {
         let content = geo(LStyle::Notch).content;
         let rects: Vec<Rect> = (0..6).map(|i| card_rect(content, i)).collect();
-        let grid: Vec<Rect> = (0..MAX_PAGE_ROWS).map(|i| grid_rect(content, i)).collect();
+        let grid: Vec<Rect> = (0..GRID_CELLS).map(|i| grid_rect(content, i)).collect();
         for set in [&rects, &grid] {
             for (i, r) in set.iter().enumerate() {
                 assert!(r.x >= content.x - 0.01 && r.right() <= content.right() + 0.01, "{i}");
@@ -1414,6 +1493,36 @@ mod tests {
     }
 
     #[test]
+    fn chime_rows_edit_the_chime() {
+        let mut c = Config::default();
+        assert_eq!(step_text(Id::ChimeEvery, &c), "Off");
+        assert_eq!(apply(&mut c, false, Id::ChimeEvery, 0), Action::Nothing);
+        let mut seen = Vec::new();
+        while apply(&mut c, false, Id::ChimeEvery, 1) == Action::Changed {
+            seen.push(step_text(Id::ChimeEvery, &c));
+        }
+        assert_eq!(seen, ["15 min", "30 min", "1 h", "3 h", "6 h", "12 h"]);
+        apply(&mut c, false, Id::ChimeStyle, 2);
+        assert_eq!(c.chime_style, ChimeStyle::Both);
+        assert_eq!(seg_selected(Id::ChimeStyle, &c), Some(2));
+        assert_eq!(step_text(Id::ChimeFrom, &c), "22:00");
+        assert_eq!(apply(&mut c, false, Id::ChimePlay, 0), Action::PlayChime);
+        assert_eq!(seg_selected(Id::ChimeHours, &c), Some(0));
+        apply(&mut c, false, Id::ChimeHours, 1);
+        apply(&mut c, false, Id::ChimeVoice, 1);
+        assert!(c.chime_male && seg_selected(Id::ChimeVoice, &c) == Some(1));
+        assert!(c.chime_24h && c.clock_24h);
+        c.clock_24h = false;
+        assert_eq!((step_text(Id::ChimeFrom, &c), step_text(Id::ChimeUntil, &c)), ("10 PM".into(), "7 AM".into()));
+        c.chime_quiet_until = 0;
+        assert_eq!(step_text(Id::ChimeUntil, &c), "12 AM");
+        apply(&mut c, false, Id::ChimeUntil, 0);
+        assert_eq!(c.chime_quiet_until, 23);
+        apply(&mut c, false, Id::ChimeUntil, 1);
+        assert_eq!(c.chime_quiet_until, 0);
+    }
+
+    #[test]
     fn sound_rows_edit_the_sound_config() {
         let mut c = Config::default();
         assert!(toggle_on(Id::SoundsOn, &View { cfg: &c, autostart: false }));
@@ -1424,6 +1533,8 @@ mod tests {
         assert_eq!(apply(&mut c, false, Id::SoundVolume, 1), Action::Nothing);
         c.sound_volume = 0;
         assert_eq!(apply(&mut c, false, Id::SoundVolume, 0), Action::Nothing);
+        assert_eq!(step_text(Id::SoundVolume, &c), "Muted");
+        assert!(summary(Cat::Sounds, &c).ends_with("Muted"));
 
         assert_eq!(apply(&mut c, false, Id::SoundPack, 2), Action::Changed);
         assert_eq!(c.sound_pack, SoundPack::Retro);

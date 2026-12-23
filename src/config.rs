@@ -105,6 +105,39 @@ pub enum AlarmRepeat {
     Loop,
 }
 
+/// What the clock chime plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChimeStyle {
+    /// Speaks the time.
+    Voice,
+    /// A short tone.
+    Tone,
+    /// The tone, then the time.
+    Both,
+}
+
+/// Intervals of the clock chime in minutes (0 = off). Each divides a day, so chimes follow midnight.
+pub const CHIME_STEPS: [u32; 7] = [0, 15, 30, 60, 180, 360, 720];
+
+/// "15m", "6h" or plain minutes; anything that is not in `CHIME_STEPS` is off.
+fn parse_chime(v: &str) -> u32 {
+    let v = v.to_ascii_lowercase();
+    let (digits, factor) = match v.strip_suffix('h') {
+        Some(hours) => (hours, 60),
+        None => (v.strip_suffix('m').unwrap_or(&v), 1),
+    };
+    let minutes = digits.trim().parse::<u32>().unwrap_or(0).saturating_mul(factor);
+    if CHIME_STEPS.contains(&minutes) { minutes } else { 0 }
+}
+
+fn render_chime(minutes: u32) -> String {
+    match minutes {
+        0 => "off".to_string(),
+        m if m % 60 == 0 => format!("{}h", m / 60),
+        m => format!("{m}m"),
+    }
+}
+
 /// What the Shelf stores for a dropped file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShelfMode {
@@ -202,6 +235,16 @@ pub struct Config {
     pub sound_events: u8,
     pub alarm_tone: AlarmTone,
     pub alarm_repeat: AlarmRepeat,
+    /// Announce the time every this many minutes (one of `CHIME_STEPS`; 0 = off).
+    pub chime_every: u32,
+    pub chime_style: ChimeStyle,
+    /// The voice counts hours to 24 (`true`) or to 12, whatever the clock on screen shows.
+    pub chime_24h: bool,
+    /// Speak with a male voice instead of a female one, where the system has both.
+    pub chime_male: bool,
+    /// No clock chime from this hour until that hour (0-23; the same hour twice = never quiet).
+    pub chime_quiet_from: u32,
+    pub chime_quiet_until: u32,
     /// Peek on new Windows toast notifications. Requires notification-listener access, which is
     /// commonly denied to an unpackaged .exe - see the README.
     pub notifications: bool,
@@ -318,6 +361,12 @@ impl Default for Config {
             sound_events: sev::ALL,
             alarm_tone: AlarmTone::Chime,
             alarm_repeat: AlarmRepeat::Three,
+            chime_every: 0,
+            chime_style: ChimeStyle::Voice,
+            chime_24h: false,
+            chime_male: false,
+            chime_quiet_from: 22,
+            chime_quiet_until: 7,
             notifications: false,
             fullscreen_mode: FullscreenMode::Hide,
             net_speed: true,
@@ -451,6 +500,18 @@ pub fn parse(text: &str) -> Config {
                     _ => AlarmRepeat::Three,
                 }
             }
+            "chime" => c.chime_every = parse_chime(v),
+            "chime_style" => {
+                c.chime_style = match v.to_ascii_lowercase().as_str() {
+                    "tone" => ChimeStyle::Tone,
+                    "both" => ChimeStyle::Both,
+                    _ => ChimeStyle::Voice,
+                }
+            }
+            "chime_24h" => c.chime_24h = truthy(v),
+            "chime_voice" => c.chime_male = v.eq_ignore_ascii_case("male"),
+            "chime_quiet_from" => c.chime_quiet_from = v.parse::<u32>().unwrap_or(c.chime_quiet_from).min(23),
+            "chime_quiet_until" => c.chime_quiet_until = v.parse::<u32>().unwrap_or(c.chime_quiet_until).min(23),
             "notifications" => c.notifications = truthy(v),
             "fullscreen_mode" => {
                 c.fullscreen_mode = if v.eq_ignore_ascii_case("gamebar") || v.eq_ignore_ascii_case("game_bar") {
@@ -728,7 +789,7 @@ power_alerts = {power}
 
 # ---- Sounds ------------------------------------------------------------------------------
 # Want your own sounds? Tray menu -> \"Open sounds folder\", drop a .wav in with one of these
-# names (tick, open, close, notify, power, copy, bluetooth, alarm, reminder, shelf) and choose
+# names (tick, open, close, notify, power, copy, bluetooth, alarm, reminder, shelf, chime) and choose
 # \"Reload config\". A file there always wins over the generated sound.
 
 # Master switch for every sound (1/0).
@@ -751,6 +812,24 @@ alarm_tone = {alarmtone}
 
 # How often the timer alarm repeats: once | 3 | loop (loop = up to 30 s, or until you click the island)
 alarm_repeat = {alarmrepeat}
+
+# Clock chime: announce the time every 15m | 30m | 1h | 3h | 6h | 12h, or off. Counted from
+# midnight, so 6h means 00:00, 06:00, 12:00 and 18:00. Silent during Do not disturb.
+chime = {chime}
+
+# What the clock chime plays: voice (speaks the time) | tone | both. On Linux the voice needs flite
+# or espeak-ng; without them the tone plays.
+chime_style = {chimestyle}
+
+# The voice counts hours to 12 (0: \"four o'clock\") or to 24 (1: \"sixteen o'clock\").
+chime_24h = {chime24}
+
+# Voice: female | male. If the system only has the other one, that one speaks.
+chime_voice = {chimevoice}
+
+# No clock chime from this hour until that hour (0-23). The same hour twice = no quiet hours.
+chime_quiet_from = {chimefrom}
+chime_quiet_until = {chimeuntil}
 
 # Skip clipboard content that password managers flag as sensitive (1/0).
 privacy_filter = {privacy}
@@ -951,6 +1030,16 @@ accent = {accent}
             AlarmRepeat::Three => "3",
             AlarmRepeat::Loop => "loop",
         },
+        chime = render_chime(c.chime_every),
+        chimestyle = match c.chime_style {
+            ChimeStyle::Voice => "voice",
+            ChimeStyle::Tone => "tone",
+            ChimeStyle::Both => "both",
+        },
+        chime24 = b(c.chime_24h),
+        chimevoice = if c.chime_male { "male" } else { "female" },
+        chimefrom = c.chime_quiet_from,
+        chimeuntil = c.chime_quiet_until,
         privacy = b(c.privacy_filter),
         hotkey = b(c.hotkey),
         launcher = c.launcher_hotkey.map_or_else(|| "off".to_string(), |h| h.render()),
@@ -1118,6 +1207,12 @@ mod tests {
             sound_events: sev::POWER | sev::BLUETOOTH,
             alarm_tone: AlarmTone::Bell,
             alarm_repeat: AlarmRepeat::Loop,
+            chime_every: 360,
+            chime_style: ChimeStyle::Both,
+            chime_24h: true,
+            chime_male: true,
+            chime_quiet_from: 23,
+            chime_quiet_until: 6,
             notifications: true,
             fullscreen_mode: FullscreenMode::GameBar,
             net_speed: false,
@@ -1313,6 +1408,21 @@ mod tests {
         assert_eq!(parse("alarm_tone = nonsense").alarm_tone, AlarmTone::Chime);
         // an explicit alarm_tone line after the legacy key wins
         assert_eq!(parse("timer_sound = 0\nalarm_tone = beep").alarm_tone, AlarmTone::Beep);
+    }
+
+    #[test]
+    fn chime_keys_parse_and_round_trip() {
+        for m in CHIME_STEPS {
+            assert_eq!(parse_chime(&render_chime(m)), m);
+        }
+        assert_eq!(parse("chime = 30").chime_every, 30);
+        assert_eq!(parse("chime = 6H").chime_every, 360);
+        for bad in ["7m", "2h", "often", "", "99999999999h", "4294967295h"] {
+            assert_eq!(parse(&format!("chime = {bad}")).chime_every, 0, "{bad}");
+        }
+        assert_eq!(parse("chime_style = Tone").chime_style, ChimeStyle::Tone);
+        let c = parse("chime_quiet_from = 99\nchime_quiet_until = x");
+        assert_eq!((c.chime_quiet_from, c.chime_quiet_until), (23, 7));
     }
 
     #[test]

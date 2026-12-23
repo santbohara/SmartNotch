@@ -9,9 +9,10 @@
 //! 4-second housekeeping tick.
 
 use crate::caret;
+use crate::chime;
 use crate::clip::{self, ClipCmd, ClipFlags, ClipItem};
 use crate::display::{self, Blocked, Choice, Desk, Monitor, Reveal, Visibility};
-use crate::config::{self, gb, sev, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode};
+use crate::config::{self, gb, sev, ChimeStyle, Config, Dnd, ExpandOn, FullscreenMode, ShelfExpire, ShelfMode};
 use crate::ffi::{
     PostQuitMessage, HANDLE, VK_BACK, VK_CAPITAL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
     WM_LBUTTONUP, WM_RBUTTONUP,
@@ -35,6 +36,7 @@ use crate::settings::{self, Action};
 use crate::setup::{self, Effect, Setup};
 use crate::shelf::{self, Added, Item, Shelf};
 use crate::sound::{self, Sound, Sounds};
+use crate::speech;
 use crate::spring::Spring;
 use crate::sys::{self, Sampler};
 use crate::tasks::{self, AlertKind, Tasks};
@@ -64,6 +66,10 @@ const DESK_SETTLE: Duration = Duration::from_millis(80);
 /// A hidden pill comes out when the pointer is within this many logical pixels of the screen edge.
 const REVEAL_EDGE: f32 = 3.0;
 const PEEK_MS: u64 = 3200;
+/// A spoken time that took longer than this to prepare is dropped.
+const SPEECH_MAX_WAIT: Duration = Duration::from_secs(20);
+/// How long a problem stays in its settings row.
+const ROW_NOTE: Duration = Duration::from_secs(6);
 const TIMER_PEEK_MS: u64 = 6000;
 const VOLUME_PEEK_MS: u64 = 1500;
 const LOCK_PEEK_MS: u64 = 1300;
@@ -172,6 +178,19 @@ pub struct App {
     flash: Option<(usize, Instant)>,
     /// Built-in and user sounds (`sound.rs`).
     sounds: Sounds,
+    /// When the clock chime is due (`chime.rs`).
+    chime: chime::Chime,
+    /// The clock chime waiting for its voice: when it was asked for, and is it a Settings preview?
+    chime_asked: Option<(Instant, bool)>,
+    /// The settings row whose click started the chime; `None` for a scheduled one.
+    chime_row: Option<settings::Id>,
+    /// When to look whether the chime really played.
+    chime_checks: Vec<Instant>,
+    /// The problem last reported for a scheduled chime, so that it is not repeated every time.
+    chime_told: Option<chime::Problem>,
+    /// A problem shown in a settings row, and until when.
+    row_note: Option<(settings::Id, &'static str, Instant)>,
+    speech_in: speech::Inbox,
 
     /// The Shelf tab (`shelf.rs`): files waiting to be dragged out again.
     shelf: Shelf,
@@ -449,6 +468,13 @@ impl App {
             edit_text: String::new(),
             flash: None,
             sounds,
+            chime: chime::Chime::default(),
+            chime_asked: None,
+            chime_row: None,
+            chime_checks: Vec::new(),
+            chime_told: None,
+            row_note: None,
+            speech_in: Default::default(),
             shelf,
             drag_over: false,
             tile_press: None,
@@ -927,7 +953,7 @@ impl App {
             return;
         }
         self.expanded = true;
-        self.sounds.stop(); // opening the island also dismisses a ringing alarm
+        self.sounds.opened(); // opening the island also dismisses a ringing alarm
         self.sounds.ui(Sound::Open, Instant::now());
         self.peek = None;
         self.hover_since = None;
@@ -1783,6 +1809,7 @@ impl App {
         }
         self.update_timer(now);
         self.update_tasks(now);
+        self.update_chime(now);
         self.update_launcher_timers(now);
         if let Some(t0) = self.saved_at {
             if now.saturating_duration_since(t0).as_secs_f32() > SAVED_HOLD + SAVED_FADE {
@@ -1839,10 +1866,107 @@ impl App {
         }
     }
 
+    /// Local wall-clock time in milliseconds.
+    fn local_ms() -> i64 {
+        let utc = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        utc + win::local_utc_offset() * 1000
+    }
+
+    /// The clock chime: due now, and not in the quiet hours or Do not disturb?
+    fn update_chime(&mut self, now: Instant) {
+        if self.row_note.is_some_and(|(_, _, until)| now >= until) {
+            self.row_note = None;
+            self.dirty = true;
+        }
+        if self.chime_checks.iter().any(|&t| now >= t) {
+            self.chime_checks.retain(|&t| now < t);
+            match self.sounds.chime_result(now) {
+                Err(problem) => {
+                    self.chime_checks.clear();
+                    self.chime_problem(problem, now);
+                }
+                // It played: a later failure is news again.
+                Ok(()) if self.chime_checks.is_empty() && self.chime_told != Some(chime::Problem::NoVoice) => self.chime_told = None,
+                Ok(()) => {}
+            }
+        }
+        if let Some((asked, preview)) = self.chime_asked {
+            if now.saturating_duration_since(asked) >= SPEECH_MAX_WAIT {
+                self.chime_asked = None; // the voice hangs: do without it
+                self.play_chime(None, true, preview, now);
+            }
+        }
+        let every = if self.cfg.sounds { self.cfg.chime_every } else { 0 };
+        let local = Self::local_ms() / 1000;
+        if !self.chime.tick(every, local, self.clock_ms(now)) {
+            return;
+        }
+        let hour = (local.rem_euclid(86_400) / 3600) as u32;
+        if !chime::is_quiet(hour, self.cfg.chime_quiet_from, self.cfg.chime_quiet_until) && !self.dnd_active() {
+            self.start_chime(None, now);
+        }
+    }
+
+    /// Announce the current time in the chosen style. The voice is prepared on another thread, so
+    /// it is heard at `Ev::Speech`. `row` is the settings row that was clicked for it, if any.
+    fn start_chime(&mut self, row: Option<settings::Id>, now: Instant) {
+        let preview = row.is_some();
+        self.chime_row = row;
+        self.row_note = None;
+        if self.cfg.chime_style == ChimeStyle::Tone {
+            self.chime_asked = None;
+            self.play_chime(None, false, preview, now);
+            return;
+        }
+        let minute = Self::local_ms().div_euclid(60_000).rem_euclid(1440) as u32;
+        self.chime_asked = Some((now, preview));
+        let text = chime::phrase(minute / 60, minute % 60, self.cfg.chime_24h);
+        speech::spawn(self.win.hwnd, self.speech_in.clone(), text, self.cfg.chime_male);
+    }
+
+    fn on_speech(&mut self, now: Instant) {
+        let done = self.speech_in.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let (Some(wav), Some((asked, preview))) = (done, self.chime_asked.take()) else { return };
+        if now.saturating_duration_since(asked) < SPEECH_MAX_WAIT {
+            self.play_chime(wav.as_deref().filter(|b| sound::is_usable(b)), true, preview, now);
+        }
+    }
+
+    /// Play the chime and tell the user if it cannot be heard, or (`want_voice`) not be spoken.
+    fn play_chime(&mut self, speech: Option<&[u8]>, want_voice: bool, preview: bool, now: Instant) {
+        let result = self.sounds.chime(speech, self.cfg.chime_style != ChimeStyle::Voice, preview, now);
+        self.chime_checks = self.sounds.chime_checks(now).to_vec();
+        match result {
+            Err(problem) => {
+                self.chime_checks.clear();
+                self.chime_problem(problem, now);
+            }
+            Ok(()) if want_voice && speech.is_none() => self.chime_problem(chime::Problem::NoVoice, now),
+            Ok(()) if self.chime_told == Some(chime::Problem::NoVoice) => self.chime_told = None,
+            Ok(()) => {}
+        }
+    }
+
+    /// Report a problem: in the settings row that was clicked, else as a peek (once per problem).
+    fn chime_problem(&mut self, problem: chime::Problem, now: Instant) {
+        if let Some(id) = self.chime_row {
+            self.row_note = Some((id, problem.short(), now + ROW_NOTE));
+        } else if self.chime_told != Some(problem) {
+            let (line1, line2) = problem.peek();
+            if self.start_peek(PeekInfo::new(PeekKind::Notification, line1.to_string(), line2.to_string()), TIMER_PEEK_MS, now) {
+                self.chime_told = Some(problem);
+            }
+        }
+        self.dirty = true;
+    }
+
     fn on_timer_done(&mut self, now: Instant) {
         self.sounds.alarm(now);
         let secs = self.timer.total_ms() / 1000;
-        let len = if secs % 60 == 0 { format!("{} min", secs / 60) } else { launcher::fmt_duration(secs) };
+        let mut len = if secs % 60 == 0 { format!("{} min", secs / 60) } else { launcher::fmt_duration(secs) };
+        if self.cfg.sounds && self.cfg.sound_volume == 0 {
+            len.push_str(" \u{b7} sound is muted");
+        }
         let info = PeekInfo::new(PeekKind::Timer, "Timer finished".to_string(), len);
         self.start_peek(info, TIMER_PEEK_MS, now);
         self.dirty = true;
@@ -2273,6 +2397,17 @@ impl App {
         if let Some(at) = self.tasks.next_wake() {
             consider(now + Duration::from_secs(at.saturating_sub(unix_now())) + Duration::from_millis(30));
         }
+        for &t in &self.chime_checks {
+            consider(t);
+        }
+        if let Some((_, _, until)) = self.row_note {
+            consider(until);
+        }
+        if self.cfg.sounds {
+            if let Some(ms) = chime::next_wake_ms(self.cfg.chime_every, Self::local_ms()) {
+                consider(now + Duration::from_millis(ms + 20));
+            }
+        }
         if let Some(t) = self.dl_next {
             consider(t);
         }
@@ -2366,6 +2501,7 @@ impl App {
                 Ev::Wifi => self.on_wifi(now),
                 Ev::Agenda => self.on_agenda_data(now),
                 Ev::Setup => self.on_setup_event(),
+                Ev::Speech => self.on_speech(now),
                 Ev::Bluetooth => self.on_bluetooth(now),
                 Ev::DragEnter => self.on_drag_enter(),
                 Ev::DragOver => {
@@ -3219,6 +3355,7 @@ impl App {
                     win::open_in_editor(&p);
                 }
             }
+            Action::PlayChime => self.start_chime(Some(id), now),
             Action::OpenSounds => {
                 if let Some(p) = sound::prepare_folder() {
                     win::open_in_editor(&p);
@@ -3291,6 +3428,7 @@ impl App {
         match id {
             Id::SoundsOn | Id::SoundVolume | Id::SoundPack => self.sounds.preview(Sound::Notify, now),
             Id::AlarmTone => self.sounds.preview_alarm(now),
+            Id::ChimeEvery | Id::ChimeStyle | Id::ChimeVoice | Id::ChimeHours if self.cfg.chime_every != 0 => self.start_chime(Some(id), now),
             Id::EventSounds => {
                 if let Some(&(bit, s)) = sound::EVENT_SOUNDS.get(sub) {
                     self.sounds.event(bit, s, now); // plays only when the chip is now on
@@ -3634,7 +3772,7 @@ impl App {
         if self.lau_open || !self.win.is_visible() || self.game_bar || self.cfg.launcher_hotkey.is_none() {
             return;
         }
-        self.sounds.stop();
+        self.sounds.opened();
         self.sounds.ui(Sound::Open, now);
         self.search_active = false;
         self.peek = None;
@@ -4251,6 +4389,7 @@ impl App {
                 let e = now.saturating_duration_since(t0).as_secs_f32();
                 clamp01(1.0 - (e - SAVED_HOLD) / SAVED_FADE)
             }),
+            row_note: self.row_note.map(|(id, note, _)| (id, note)),
             timer: self.timer_view(now),
             flash,
             gauges: [self.gauge[0].pos, self.gauge[1].pos, self.gauge[2].pos],

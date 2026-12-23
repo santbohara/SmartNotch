@@ -42,6 +42,8 @@ features = [
     "Foundation_Collections",
     "Media",
     "Media_Control",
+    # Spoken clock chime.
+    "Media_SpeechSynthesis",
     "Graphics_Imaging",
     "Storage_Streams",
     "UI_Notifications",

@@ -39,6 +39,7 @@ overrides:
       - xdg-utils
       - fonts-noto-core
       - wtype
+      - flite
   rpm:
     depends:
       - glibc >= 2.35
@@ -52,3 +53,4 @@ overrides:
       - xdg-utils
       - google-noto-sans-fonts
       - wtype
+      - flite

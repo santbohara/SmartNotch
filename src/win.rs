@@ -39,6 +39,8 @@ pub const WM_APP_AGENDA: u32 = WM_APP + 11;
 pub const WM_APP_SETUP: u32 = WM_APP + 12;
 /// The Nearby device list or a transfer changed.
 pub const WM_APP_NEARBY: u32 = WM_APP + 13;
+/// A spoken text is ready (see `speech::spawn`).
+pub const WM_APP_SPEECH: u32 = WM_APP + 19;
 /// Another program's window moved, appeared or went (only while `visibility` needs to know).
 pub const WM_APP_WINDOWS: u32 = WM_APP + 14;
 /// A demo command posted by `devconsole.exe` (see `demo`). demo
@@ -96,6 +98,8 @@ pub enum Ev {
     Nearby,
     /// The setup's location or sign-in job finished.
     Setup,
+    /// A spoken text is ready (see `speech::spawn`).
+    Speech,
     /// A character typed while the clipboard search box has focus.
     Char(char),
     /// A control key relevant to text entry: VK_BACK, VK_ESCAPE or VK_RETURN.
@@ -873,6 +877,10 @@ unsafe extern "system" fn wndproc(hwnd: HANDLE, msg: u32, wp: usize, lp: isize) 
         }
         WM_APP_SETUP => {
             push(Ev::Setup);
+            0
+        }
+        WM_APP_SPEECH => {
+            push(Ev::Speech);
             0
         }
         WM_APP_WINDOWS => {

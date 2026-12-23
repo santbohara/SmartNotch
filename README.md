@@ -84,6 +84,7 @@ At run time it uses what desktop distributions already have:
 | Fonts | `fontconfig` (`fc-match`); Noto fonts look best |
 | Volume and microphone | `pactl` (PipeWire or PulseAudio) |
 | Sounds | `pw-play`, `paplay` or `aplay` |
+| Spoken clock chime | Piper (most natural, `./install-voice.sh`), `flite` or `espeak-ng`; without them the chime is a tone |
 | Shortcuts and paste on Wayland | `xdg-desktop-portal` with the KDE or GNOME backend |
 | Paste on Sway and similar | `wtype` |
 
@@ -214,9 +215,11 @@ The right side of the Shelf tab lists phones and computers running [LocalSend](h
 
 ## Sounds
 
-Settings > **Sounds**: master switch, volume, sound pack (`soft`, `glass`, `retro`), UI sounds, event sounds, timer alarm tone and repeat.
+Settings > **Sounds**: master switch, volume, sound pack (`soft`, `glass`, `retro`), UI sounds, event sounds, timer alarm tone and repeat. At volume 0 (**Muted**) everything is silent, the timer alarm included.
 
-**Own sounds:** place a `.wav` file named `tick`, `open`, `close`, `notify`, `power`, `copy`, `bluetooth`, `alarm`, `reminder` or `shelf` in `%APPDATA%\NotchIsland\sounds`. The file replaces the built-in sound. Format: 8 or 16-bit PCM, mono or stereo, up to 4 MB.
+**Clock chime** (off by default): announces the time every 15 or 30 minutes, or every 1, 3, 6 or 12 hours, counted from midnight. It speaks the time, plays a tone, or both, counting hours to 12 or 24 (**Chime hours**) with a female or male voice (**Chime voice**), for example "It's four o'clock, twenty five minutes". The voice is the system's own and works offline: Windows' built-in voice, or Piper, `flite` or `espeak-ng` on Linux. For the most natural voice on Linux run `./install-voice.sh` (add `male`, or `female male` for both); it downloads about 90 MB into `~/.local/share/NotchIsland/piper`, and `./install-voice.sh --uninstall` removes it. It speaks English. It is silent during the quiet hours (22:00 to 07:00 unless changed), during Do not disturb and while an alarm rings. A chime missed while the computer was asleep is skipped. **Play chime now** plays it at once, also in the quiet hours. If a chime cannot be heard (muted, no voice, playback failed), the island says so once, and **Play** shows the reason in its row. Keys: `chime`, `chime_style`, `chime_24h`, `chime_voice`, `chime_quiet_from`, `chime_quiet_until`.
+
+**Own sounds:** place a `.wav` file named `tick`, `open`, `close`, `notify`, `power`, `copy`, `bluetooth`, `alarm`, `reminder`, `shelf` or `chime` in `%APPDATA%\NotchIsland\sounds`. The file replaces the built-in sound. Format: 8 or 16-bit PCM, mono or stereo, up to 4 MB.
 
 ## Configuration
 
@@ -262,6 +265,8 @@ src/media.rs      media session and cover art
 src/clip.rs       clipboard worker
 src/sys.rs        CPU, GPU, RAM, network and battery sampling
 src/sound.rs      generated tones and WAV overrides
+src/chime.rs      when the clock chime is due and what it says (pure)
+src/speech.rs     text to speech with the system's voice
 ```
 
 ## Limitations

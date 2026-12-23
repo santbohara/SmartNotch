@@ -14,6 +14,7 @@
 //! No OS calls except the two thin wrappers at the bottom, so everything else is unit-tested.
 
 use crate::config::{sev, AlarmRepeat, AlarmTone, Config, SoundPack};
+use crate::chime::Problem;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -40,10 +41,12 @@ pub enum Sound {
     Reminder,
     /// A file lands on the shelf.
     Shelf,
+    /// The clock chime's tone.
+    Chime,
 }
 
 impl Sound {
-    pub const ALL: [Sound; 10] = [
+    pub const ALL: [Sound; 11] = [
         Sound::Tick,
         Sound::Open,
         Sound::Close,
@@ -54,6 +57,7 @@ impl Sound {
         Sound::Alarm,
         Sound::Reminder,
         Sound::Shelf,
+        Sound::Chime,
     ];
 
     /// File name (without `.wav`) of the user override for this sound.
@@ -69,6 +73,7 @@ impl Sound {
             Sound::Alarm => "alarm",
             Sound::Reminder => "reminder",
             Sound::Shelf => "shelf",
+            Sound::Chime => "chime",
         }
     }
 
@@ -104,6 +109,7 @@ const POWER: &[Note] = &[n(523.0, 0, 140), n(784.0, 120, 240)];
 const COPY: &[Note] = &[n(1000.0, 0, 50), n(1500.0, 60, 70)];
 const BLUETOOTH: &[Note] = &[n(659.0, 0, 140), n(880.0, 120, 220)];
 const SHELF: &[Note] = &[n(740.0, 0, 60), n(554.0, 50, 120)]; // a soft "plop"
+const CLOCK: &[Note] = &[n(784.0, 0, 420), n(587.0, 300, 600)]; // "ding-dong"
 
 // Alarm tones (also used for reminders).
 const CHIME: &[Note] = &[n(523.0, 0, 380), n(659.0, 160, 380), n(784.0, 320, 380), n(1047.0, 480, 520)];
@@ -121,6 +127,7 @@ pub fn recipe(sound: Sound, tone: AlarmTone) -> &'static [Note] {
         Sound::Copy => COPY,
         Sound::Bluetooth => BLUETOOTH,
         Sound::Shelf => SHELF,
+        Sound::Chime => CLOCK,
         Sound::Alarm | Sound::Reminder => match tone {
             AlarmTone::Beep => BEEP,
             AlarmTone::Bell => BELL,
@@ -147,6 +154,8 @@ fn pack_style(p: SoundPack) -> (Wave, f32) {
 
 /// Pause between repeats of the alarm.
 const REPEAT_GAP_MS: u32 = 350;
+/// Pause between the clock chime's tone and its voice.
+const TONE_GAP_MS: u32 = 120;
 /// How long `alarm_repeat = loop` keeps going without a click.
 const LOOP_MS: u32 = 30_000;
 /// Upper bound for a user file after repeating (bytes).
@@ -325,6 +334,54 @@ pub fn repeat_wav(b: &[u8], times: u32, gap_ms: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The clip as mono samples at `RATE`. `None` for formats `parse_wav` does not know.
+fn samples_of(b: &[u8]) -> Option<Vec<i16>> {
+    let w = parse_wav(b)?;
+    let (ch, wide) = (w.channels as usize, w.bits == 16);
+    let mono: Vec<f32> = b[w.data]
+        .chunks_exact(ch * if wide { 2 } else { 1 })
+        .map(|frame| {
+            let sum: f32 = if wide {
+                frame.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]) as f32).sum()
+            } else {
+                frame.iter().map(|&s| (s as f32 - 128.0) * 256.0).sum()
+            };
+            sum / ch as f32
+        })
+        .collect();
+    if w.rate == RATE {
+        return Some(mono.iter().map(|&s| s as i16).collect());
+    }
+    let step = w.rate as f64 / RATE as f64;
+    let out = (0..(mono.len() as f64 / step) as usize).map(|i| {
+        let x = i as f64 * step;
+        let (k, t) = (x as usize, x.fract() as f32);
+        let next = mono.get(k + 1).copied().unwrap_or(mono[k]);
+        (mono[k] + (next - mono[k]) * t) as i16
+    });
+    Some(out.collect())
+}
+
+/// Can the clock chime use this WAV as its voice?
+pub fn is_usable(wav: &[u8]) -> bool {
+    samples_of(wav).is_some_and(|s| !s.is_empty())
+}
+
+/// What the clock chime plays: the tone (already at the right volume), the spoken time scaled to
+/// `volume`, or one after the other. `None` if neither can be used.
+fn announcement(tone: Option<&[u8]>, speech: Option<&[u8]>, volume: u32) -> Option<Vec<u8>> {
+    let gain = volume.min(100) as f32 / 100.0;
+    let mut all = tone.and_then(samples_of).unwrap_or_default();
+    if let Some(mut said) = speech.and_then(samples_of).filter(|s| !s.is_empty()) {
+        if !all.is_empty() {
+            all.resize(all.len() + (RATE * TONE_GAP_MS / 1000) as usize, 0);
+        }
+        said.iter_mut().for_each(|s| *s = (*s as f32 * gain) as i16);
+        all.append(&mut said);
+    }
+    (!all.is_empty()).then(|| wav_from_samples(&all))
+}
+
 // ------------------------------------------------------------------------------------- the bank
 
 /// Every sound, ready to play, plus the long (repeated) version of the alarm.
@@ -407,13 +464,20 @@ pub struct Sounds {
     ui: bool,
     events: u8,
     alarm_on: bool,
-    /// While an alarm rings, small sounds stay quiet so they do not cut it off.
+    volume: u32,
+    /// The clock chime being played; kept because Windows plays from this memory.
+    spoken: Vec<u8>,
+    /// While an alarm rings or the time is spoken, small sounds stay quiet so they do not cut it off.
     busy_until: Option<Instant>,
+    /// `busy_until` of the last clock chime: equal while that chime is what is playing.
+    chime_until: Option<Instant>,
+    /// The player of the last clock chime (see `chime_result`).
+    chime_player: Option<u32>,
 }
 
 impl Sounds {
     pub fn new(cfg: &Config) -> Sounds {
-        let mut s = Sounds { bank: Bank::empty(), enabled: false, ui: false, events: 0, alarm_on: false, busy_until: None };
+        let mut s = Sounds { bank: Bank::empty(), enabled: false, ui: false, events: 0, alarm_on: false, volume: 0, spoken: Vec::new(), busy_until: None, chime_until: None, chime_player: None };
         s.rebuild(cfg);
         s
     }
@@ -423,6 +487,7 @@ impl Sounds {
         self.stop();
         raw_stop(); // the old buffers are about to be freed
         self.enabled = cfg.sounds;
+        self.volume = cfg.sound_volume;
         self.ui = cfg.ui_sounds;
         self.events = cfg.sound_events;
         self.alarm_on = cfg.alarm_tone != AlarmTone::Off;
@@ -468,6 +533,50 @@ impl Sounds {
         }
     }
 
+    /// The clock chime: `speech` is the spoken time, if there is one. The tone plays when asked for,
+    /// and also when there is no voice. `force` (Settings preview) replaces what is playing.
+    pub fn chime(&mut self, speech: Option<&[u8]>, tone: bool, force: bool, now: Instant) -> Result<(), Problem> {
+        if !self.enabled || (!force && self.busy_until.is_some_and(|t| now < t)) {
+            return Ok(()); // silent on purpose
+        }
+        let speech = speech.filter(|b| is_usable(b));
+        let clip = self.bank.clips[Sound::Chime.idx()].as_deref();
+        let mut started = false;
+        if speech.is_none() {
+            // Played as it is, so your own chime.wav may have any format the player knows.
+            started = self.play(Sound::Chime, now, force);
+        } else if let Some(wav) = announcement(clip.filter(|_| tone), speech, self.volume) {
+            raw_stop(); // the previous announcement is about to be freed
+            self.spoken = wav;
+            started = raw_play(&self.spoken);
+            self.busy_until = Some(now + Duration::from_millis(duration_ms(&self.spoken).unwrap_or(0)));
+        }
+        self.chime_until = self.busy_until;
+        self.chime_player = player_id();
+        match started {
+            _ if self.volume == 0 => Err(Problem::Muted),
+            false if cfg!(target_os = "linux") => Err(Problem::NoPlayer),
+            false => Err(Problem::Failed),
+            true => Ok(()),
+        }
+    }
+
+    /// How the last clock chime went, once it had time to play: a player that gave an error or
+    /// that still has not finished means nothing was heard.
+    pub fn chime_result(&mut self, now: Instant) -> Result<(), Problem> {
+        let over = self.chime_until.is_none_or(|t| now >= t + CHIME_CHECK_END);
+        match self.chime_player.map(player_state) {
+            Some(PlayerState::Failed) => Err(Problem::Failed),
+            Some(PlayerState::Running) if over => Err(Problem::Failed),
+            _ => Ok(()),
+        }
+    }
+
+    /// When `chime_result` is worth asking: soon after the start, and once more after the end.
+    pub fn chime_checks(&self, now: Instant) -> [Instant; 2] {
+        [now + Duration::from_millis(600), self.chime_until.unwrap_or(now) + CHIME_CHECK_END]
+    }
+
     /// Settings preview of the chosen alarm tone: a single play.
     pub fn preview_alarm(&mut self, now: Instant) {
         if self.alarm_on {
@@ -475,27 +584,38 @@ impl Sounds {
         }
     }
 
-    /// Silence a ringing alarm (called when you click or open the island).
+    /// The island opens: that dismisses a ringing alarm, but a clock chime finishes, since merely
+    /// passing over the island with the pointer opens it.
+    pub fn opened(&mut self) {
+        if self.busy_until.is_none() || self.busy_until != self.chime_until {
+            self.stop();
+        }
+    }
+
+    /// Silence a ringing alarm or a clock chime (called when you click the island).
     pub fn stop(&mut self) {
         if self.busy_until.take().is_some() {
             raw_stop();
         }
     }
 
-    fn play(&mut self, s: Sound, now: Instant, force: bool) {
+    /// Returns whether the sound was started.
+    fn play(&mut self, s: Sound, now: Instant, force: bool) -> bool {
         if !self.enabled {
-            return;
+            return false;
         }
         if !force && self.busy_until.is_some_and(|t| now < t) {
-            return;
+            return false;
         }
+        let mut started = false;
         if let Some(b) = &self.bank.clips[s.idx()] {
-            raw_play(b);
+            started = raw_play(b);
             self.busy_until = match s {
-                Sound::Alarm | Sound::Reminder => Some(now + Duration::from_millis(duration_ms(b).unwrap_or(0))),
+                Sound::Alarm | Sound::Reminder | Sound::Chime => Some(now + Duration::from_millis(duration_ms(b).unwrap_or(0))),
                 _ => None,
             };
         }
+        started
     }
 }
 
@@ -505,13 +625,52 @@ impl Drop for Sounds {
     }
 }
 
+/// A chime's player should be done this long after the end of the clip.
+const CHIME_CHECK_END: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayerState {
+    Running,
+    Failed,
+    /// Finished, stopped or replaced by another sound.
+    Gone,
+}
+
+/// `PlaySoundW` reports errors when it starts; there is no player process to ask.
 #[cfg(windows)]
-fn raw_play(wav: &[u8]) {
+fn player_id() -> Option<u32> {
+    None
+}
+
+#[cfg(windows)]
+fn player_state(_: u32) -> PlayerState {
+    PlayerState::Gone
+}
+
+#[cfg(target_os = "linux")]
+fn player_id() -> Option<u32> {
+    PLAYER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|c| c.id())
+}
+
+#[cfg(target_os = "linux")]
+fn player_state(id: u32) -> PlayerState {
+    let mut player = PLAYER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(child) = player.as_mut().filter(|c| c.id() == id) else { return PlayerState::Gone };
+    match child.try_wait() {
+        Ok(None) => PlayerState::Running,
+        Ok(Some(status)) if !status.success() => PlayerState::Failed,
+        _ => PlayerState::Gone,
+    }
+}
+
+/// Start playing; `false` if that is not possible.
+#[cfg(windows)]
+fn raw_play(wav: &[u8]) -> bool {
     use crate::ffi::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
     // SND_MEMORY + SND_ASYNC: the buffer must outlive playback, and it does: the bank is only
     // replaced after `raw_stop()` (see `rebuild`).
     unsafe {
-        PlaySoundW(wav.as_ptr().cast(), 0, SND_ASYNC | SND_MEMORY | SND_NODEFAULT);
+        PlaySoundW(wav.as_ptr().cast(), 0, SND_ASYNC | SND_MEMORY | SND_NODEFAULT) != 0
     }
 }
 
@@ -529,7 +688,7 @@ static PLAYER: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex:
 /// Like `PlaySoundW`: one sound at a time, a new one replaces the old. The bytes go to a file in
 /// the runtime directory (memory-backed) and PipeWire / PulseAudio / ALSA's player reads it.
 #[cfg(target_os = "linux")]
-fn raw_play(wav: &[u8]) {
+fn raw_play(wav: &[u8]) -> bool {
     use std::process::{Command, Stdio};
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     raw_stop();
@@ -538,12 +697,14 @@ fn raw_play(wav: &[u8]) {
     let slot = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 4;
     let path = dir.join(format!("notch-island-{}-{slot}.wav", std::process::id()));
     if std::fs::write(&path, wav).is_err() {
-        return;
+        return false;
     }
     let child = ["pw-play", "paplay", "aplay"].iter().find_map(|player| {
         Command::new(player).arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
     });
+    let started = child.is_some();
     *PLAYER.lock().unwrap_or_else(|e| e.into_inner()) = child;
+    started
 }
 
 #[cfg(target_os = "linux")]
@@ -748,6 +909,64 @@ mod tests {
         s.ui(Sound::Tick, now + Duration::from_millis(10));
         assert_eq!(s.busy_until, Some(until));
         s.rebuild(&cfg);
+        assert!(s.busy_until.is_none());
+    }
+
+    #[test]
+    fn announcement_joins_tone_and_voice() {
+        let tone = wav_from_samples(&vec![100i16; RATE as usize / 10]); // 100 ms
+        let mut voice = wav_from_samples(&vec![8000i16; RATE as usize / 5]); // 200 ms
+        let both = announcement(Some(&tone), Some(&voice), 50).unwrap();
+        assert!((duration_ms(&both).unwrap() as i64 - 420).abs() <= 2);
+        let s = samples_of(&both).unwrap();
+        assert_eq!((s[0], s[s.len() - 1]), (100, 4000)); // only the voice is scaled here
+        // half the sample rate: twice as long. The endless size espeak-ng writes is no problem.
+        voice[24..28].copy_from_slice(&(RATE / 2).to_le_bytes());
+        voice[40..44].copy_from_slice(&0x7fff_f000u32.to_le_bytes());
+        let slow = announcement(None, Some(&voice), 100).unwrap();
+        assert!((duration_ms(&slow).unwrap() as i64 - 400).abs() <= 2);
+        assert!(announcement(None, Some(b"nonsense"), 100).is_none());
+        assert!(announcement(None, None, 100).is_none());
+    }
+
+    #[test]
+    fn stereo_and_8_bit_become_mono_16() {
+        let mut fmt = [0u8; 16];
+        fmt[0] = 1;
+        fmt[2] = 2; // stereo
+        fmt[4..8].copy_from_slice(&RATE.to_le_bytes());
+        fmt[14] = 8;
+        let mut b = wav_header(&fmt, 4);
+        b.extend([128, 130, 0, 0]);
+        assert_eq!(samples_of(&b).unwrap(), [256, -32768]);
+    }
+
+    #[test]
+    fn chime_respects_the_master_switch_and_a_ringing_alarm() {
+        let now = Instant::now();
+        let mut cfg = Config { sound_volume: 0, sounds: false, ..Config::default() };
+        let voice = wav_from_samples(&vec![1i16; RATE as usize]);
+        let mut s = Sounds::new(&cfg);
+        assert_eq!(s.chime(Some(&voice), true, false, now), Ok(()));
+        assert!(s.busy_until.is_none());
+        cfg.sounds = true;
+        s.rebuild(&cfg);
+        s.alarm(now);
+        let alarm = s.busy_until;
+        assert_eq!(s.chime(Some(&voice), true, false, now), Ok(())); // quiet on purpose, not a problem
+        assert_eq!(s.busy_until, alarm);
+        s.stop();
+        assert_eq!(s.chime(None, false, false, now), Err(Problem::Muted)); // no voice: the tone instead
+        assert!(s.busy_until.is_some());
+        s.stop();
+        assert_eq!(s.chime(Some(&voice), false, false, now), Err(Problem::Muted));
+        assert_eq!(s.busy_until, Some(now + Duration::from_millis(1000)));
+        s.opened(); // opening the island lets it finish, a click does not
+        assert!(s.busy_until.is_some());
+        s.stop();
+        assert!(s.busy_until.is_none());
+        s.alarm(now);
+        s.opened();
         assert!(s.busy_until.is_none());
     }
 
